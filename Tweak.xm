@@ -455,10 +455,9 @@ static int PRReceiveCouponsInView(UIView *v, NSMutableSet *seen, int depth) {
     UIWindow *win = self.hostVC.view.window ?: [UIApplication sharedApplication].keyWindow;
     if (win) triggered += PRTapCouponButtons(win, [NSMutableSet set], 0);
 
-    // 4) 多次延迟扫描券 cell（弹层动画需要时间）
+    // 4) 多次延迟扫描券 cell（弹层动画需要时间）——用 for 调度，避免递归 block 的 retain cycle
     __block int cellCount = 0;
-    __block void (^scan)(int) = nil;
-    scan = ^(int round) {
+    for (int round = 1; round <= 3; round++) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(round * 0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             UIWindow *w = weak.hostVC.view.window ?: [UIApplication sharedApplication].keyWindow;
             if (w) {
@@ -467,16 +466,12 @@ static int PRReceiveCouponsInView(UIView *v, NSMutableSet *seen, int depth) {
                 PRLog([NSString stringWithFormat:@"第%d轮扫描券cell=%d", round, n]);
                 if (n > 0) PRTapCouponButtons(w, [NSMutableSet set], 0);
             }
-            if (round < 3) scan(round + 1);
-            else {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [weak alert:@"一键组合领券"
-                        msg:[NSString stringWithFormat:@"已触发 %d 个领券动作、自动点击 %d 张券。\n请查看京东页面的领券结果提示。\n\n若仍无券，请先手动点开商品页的「领券」弹层再试。", triggered, cellCount]];
-                });
+            if (round == 3) {
+                [weak alert:@"一键组合领券"
+                    msg:[NSString stringWithFormat:@"已触发 %d 个领券动作、自动点击 %d 张券。\n请查看京东页面的领券结果提示。\n\n若仍无券，请先手动点开商品页的「领券」弹层再试。", triggered, cellCount]];
             }
         });
-    };
-    scan(1);
+    }
 }
 
 - (void)actionBestPrice {
