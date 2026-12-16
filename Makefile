@@ -1,20 +1,23 @@
 # PriceRadarTweak —— 京东(TrollStore)注入式领券/价格记录 tweak
-# Linux + Theos + iPhoneOS16.5 SDK 交叉编译，见 .github/workflows/build.yml
+# Linux + Theos + iPhoneOS16.5 SDK 交叉编译
+# 工具链配置参考已验证成功的 qsnnoad-build 工程
 
-export TARGET = iphone:clang:latest:14.0
-export ARCHS  = arm64 arm64e
-export DEBUG  = 0
-export FINALPACKAGE = 1
+TARGET := iphone:clang:16.5:14.0
+ARCHS = arm64
+INSTALL_TARGET_PROCESSES = com.360buy.jdmobile
+
+DEBUG = 0
+FINALPACKAGE = 1
 
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = PriceRadarTweak
-
 PriceRadarTweak_FILES = Tweak.xm
 
-# ARC + 关掉 tweak 场景常见告警
 PriceRadarTweak_CFLAGS = -fobjc-arc \
                          -Wno-deprecated-declarations \
+                         -Wno-unused-parameter \
+                         -Wno-unused-variable \
                          -Wno-unused-function \
                          -Wno-nullability-completeness \
                          -Wno-objc-method-access \
@@ -22,12 +25,10 @@ PriceRadarTweak_CFLAGS = -fobjc-arc \
                          -DPR_TWEAK_BUILD=1
 
 PriceRadarTweak_FRAMEWORKS = Foundation UIKit CoreFoundation
-
-# substrate / ellekit 提供 CydiaSubstrate 运行时（TrollFools 注入场景需要）
 PriceRadarTweak_LIBRARIES = substrate
 
-# dylib 依赖运行时解析
-PriceRadarTweak_LDFLAGS = -undefined dynamic_lookup
+# 关键：强制 lld，否则系统 ld.bfd 报 "unrecognised emulation mode: llvm"
+PriceRadarTweak_LDFLAGS = -fuse-ld=lld -mlinker-version=951 -undefined dynamic_lookup
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
