@@ -1,0 +1,9 @@
+Package: com.priceradar.tweak
+Name: PriceRadarTweak
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: 京东领券辅助 tweak —— 自动批量领取可领优惠券，记录价格与领券事件到本地，供价格监控 App 读取。全部逻辑在京东 App 进程内完成，不依赖电脑/网关/MITM。
+Maintainer: priceradar
+Author: priceradar
+Section: Tweaks
+Depends: mobilesubstrate
