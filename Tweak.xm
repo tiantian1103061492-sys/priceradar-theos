@@ -269,6 +269,10 @@ static NSString *PRDeepFindItemId(id obj, NSMutableSet *visited, int depth) {
 - (void)refreshInfo {
     _info.text = [NSString stringWithFormat:@"商品ID:%@  来源:%@\n当前价:¥%.2f", _sku ?: @"未识别", PRItemSource, _price];
 }
+- (void)setSku:(NSString *)sku price:(double)p {
+    _sku = sku; _price = p; PRCapturedItemId = sku; PRItemSource = @"手动";
+    [self refreshInfo];
+}
 - (void)close { [self removeFromSuperview]; }
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { return _items.count; }
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -346,10 +350,8 @@ static NSString *PRDeepFindItemId(id obj, NSMutableSet *visited, int depth) {
             double pr = [ps doubleValue];
             [weak prompt:@"确认价格" placeholder:@"" def:[NSString stringWithFormat:@"%.2f", pr] handler:^(NSString *confirm) {
                 PRManualItemId = clean; PRManualPrice = [confirm doubleValue]; PRManualDate = [NSDate date];
-                PRCapturedItemId = clean; PRItemSource = @"手动";
-                weak->_sku = clean; weak->_price = PRManualPrice;
                 PRSaveLocalPrice(clean, PRManualPrice);
-                [weak refreshInfo];
+                [weak setSku:clean price:PRManualPrice];
                 [weak alert:@"已保存" msg:[NSString stringWithFormat:@"商品ID %@ 价格 ¥%.2f 已记住，下次打开自动带出。", clean, PRManualPrice]];
             }];
         }];
