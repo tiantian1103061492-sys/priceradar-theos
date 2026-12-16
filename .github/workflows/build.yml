@@ -1,0 +1,72 @@
+name: Build PriceRadarTweak
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm dpkg-dev fakeroot make git perl \
+            libssl-dev libplist-dev libxml2-dev zlib1g-dev
+          clang --version
+
+      - name: Build ldid
+        run: |
+          git clone --depth 1 https://github.com/ProcursusTeam/ldid.git /tmp/ldid
+          cd /tmp/ldid
+          make -j"$(nproc)" || make
+          sudo cp ./ldid /usr/local/bin/ldid 2>/dev/null || sudo cp ./ldid/ldid /usr/local/bin/ldid
+          echo "ldid -> $(which ldid)"
+
+      - name: Install Theos
+        run: |
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+
+      - name: Fetch iPhoneOS SDK (16.5)
+        run: |
+          mkdir -p "$HOME/theos/sdks"
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
+          cd /tmp/sdks
+          git sparse-checkout set iPhoneOS16.5.sdk
+          cp -r iPhoneOS16.5.sdk "$HOME/theos/sdks/"
+          ls "$HOME/theos/sdks"
+
+      - name: Wire linux toolchain into Theos
+        run: |
+          TP="$HOME/theos/toolchain/linux/iphone/bin"
+          mkdir -p "$TP"
+          ln -sf "$(command -v clang)"      "$TP/clang"
+          ln -sf "$(command -v clang++)"    "$TP/clang++"
+          ln -sf "$(command -v ld64.lld)"   "$TP/ld"
+          ln -sf "$(command -v ldid)"       "$TP/ldid"
+          STRIP="$(command -v llvm-strip || command -v llvm-strip-18 || command -v strip)"
+          ln -sf "$STRIP" "$TP/strip"
+          ln -sf "$(command -v llvm-ar || command -v ar)" "$TP/ar"
+          ln -sf "$(command -v llvm-nm || command -v nm)" "$TP/nm"
+          ls -l "$TP"
+
+      - name: Build package
+        run: |
+          make clean || true
+          make package FINALPACKAGE=1 2>&1 | tee build.log
+          echo "=== artifacts ==="
+          find packages -type f \( -name '*.deb' -o -name '*.dylib' \) -exec ls -lh {} \;
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PriceRadarTweak-deb-dylib
+          path: |
+            packages/*.deb
+            packages/*.dylib
+          if-no-files-found: error
+          retention-days: 30
