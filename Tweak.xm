@@ -1,188 +1,114 @@
 /*
- * Tweak.xm —— PriceRadarTweak（京东 / com.360buy.jdmobile）
+ * PriceRadarTweak —— 京东(com.360buy.jdmobile)注入式领券 + 自检版 v2
  *
- * 目标：
- *   1) 自动领取可领优惠券（商品详情页单券 + 优惠弹层会员券）
- *   2) 记录领券/价格事件到本地，供价格监控侧读取
+ * 关键改动（自包含）：
+ *   - 不依赖 substrate / MSHookMessageEx（巨魔 TrollFools 注入环境通常没有）
+ *   - 用 Objective-C runtime 的 method_setImplementation 直接替换 IMP，零外部依赖
+ *   - 启动弹窗 + 写调试文件，注入后可直接确认是否生效
  *
- * 类名 / selector 来源：对砸壳 jd.ipa 做 Mach-O Objective-C 运行期元数据
- *   解析得到，完整映射见 PriceRadar/Analysis/jd_objc_map.txt。非猜测。
- *
- * 稳定性设计：
- *   - 所有 hook 均 %orig 透传，不拦截、不篡改官方返回值/参数
- *   - 方法签名的参数个数严格按 selector 冒号数（Objective-C 派发只认冒号数）
- *   - 自动触发带去重标记 + dispatch_once 风格，避免重复领券/死循环
- *   - 用 objc_getAssociatedObject 做去重，不改对象 ivar 布局
+ * 类名/selector 来源：对砸壳 jd.ipa 的 ObjC 元数据解析，见 Analysis/jd_objc_map.txt
  */
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
-// 京东私有类不在公开 SDK 中，前向声明为 UIView 子类，让编译器认识 window / 消息发送
-@interface SCSProductCouponContentCell : UIView
-- (void)_receiveCoupon;
-@end
-@interface FSSProductListRightView : UIView
-@end
-@interface PDPopPreferencesView : UIView
-@end
-@interface SCartCheckoutHandle : NSObject
-@end
-@interface SCSCartBatchReceiveCouponNetWork : NSObject
-- (void)setCanReceiveCouponList:(id)list;
-@end
+static NSString *const PRDebugPath = @"/var/mobile/Media/PriceRadar_debug.txt";
+static NSString *const PREventsKey = @"pr_events";
 
-static NSString *const PRAppGroup = @"group.com.priceradar.shared";
-static NSString *const PREnabledKey = @"pr_enabled";
-static NSString *const PRAutoCouponKey = @"pr_auto_coupon";
+#pragma mark - 日志（写文件 + NSLog）
 
-#pragma mark - 开关
-
-static BOOL PREnabled(void) {
-    NSUserDefaults *ud = [[NSUserDefaults alloc] initWithSuiteName:PRAppGroup];
-    id v = [ud objectForKey:PREnabledKey];
-    if (v == nil) v = [[NSUserDefaults standardUserDefaults] objectForKey:PREnabledKey];
-    return v ? [v boolValue] : YES; // 默认开
+static void PRLog(NSString *msg) {
+    NSString *line = [NSString stringWithFormat:@"%@ %@\n", [NSDate date], msg];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:PRDebugPath]) {
+        [line writeToFile:PRDebugPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    } else {
+        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:PRDebugPath];
+        if (fh) {
+            [fh seekToEndOfFile];
+            [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+            [fh closeFile];
+        }
+    }
+    NSLog(@"[PriceRadar] %@", msg);
 }
-
-static BOOL PRAutoCoupon(void) {
-    NSUserDefaults *ud = [[NSUserDefaults alloc] initWithSuiteName:PRAppGroup];
-    id v = [ud objectForKey:PRAutoCouponKey];
-    if (v == nil) v = [[NSUserDefaults standardUserDefaults] objectForKey:PRAutoCouponKey];
-    return v ? [v boolValue] : YES; // 默认开
-}
-
-#pragma mark - 事件记录
 
 static void PRSaveEvent(NSString *event, NSString *detail) {
-    if (!PREnabled()) return;
-    NSMutableArray *arr = [NSMutableArray array];
-    NSUserDefaults *ud = [[NSUserDefaults alloc] initWithSuiteName:PRAppGroup];
-    NSArray *existing = [ud arrayForKey:@"pr_events"];
-    if (existing) [arr addObjectsFromArray:existing];
-    [arr addObject:@{@"date": [NSDate date], @"event": event, @"detail": detail ?: @""}];
-    if (arr.count > 200) [arr removeObjectsInRange:NSMakeRange(0, arr.count - 200)];
-    [ud setObject:arr forKey:@"pr_events"];
-    [ud synchronize];
-    // 兜底：也写一份到标准域，方便不配 App Group 时读取
-    NSMutableArray *fb = [[[NSUserDefaults standardUserDefaults] arrayForKey:@"pr_events"] mutableCopy] ?: [NSMutableArray array];
-    [fb addObject:@{@"date": [NSDate date], @"event": event, @"detail": detail ?: @""}];
-    if (fb.count > 200) [fb removeObjectsInRange:NSMakeRange(0, fb.count - 200)];
-    [[NSUserDefaults standardUserDefaults] setObject:fb forKey:@"pr_events"];
-    NSLog(@"[PriceRadar] %@ | %@", event, detail ?: @"");
+    NSMutableArray *arr = [[[NSUserDefaults standardUserDefaults] arrayForKey:PREventsKey] mutableCopy]
+                          ?: [NSMutableArray array];
+    [arr addObject:@{@"date":[NSDate date], @"event":event, @"detail":detail ?: @""}];
+    if (arr.count > 200) [arr removeObjectsInRange:NSMakeRange(0, arr.count-200)];
+    [[NSUserDefaults standardUserDefaults] setObject:arr forKey:PREventsKey];
+    PRLog([NSString stringWithFormat:@"EVENT %@ | %@", event, detail ?: @""]);
 }
 
-#pragma mark - 去重标记（associated object，不改 ivar）
+#pragma mark - 弹窗自检
 
-static char kPRAutoFlag;
-
-static BOOL PRFlag(id obj) {
-    if (!obj) return NO;
-    return [objc_getAssociatedObject(obj, &kPRAutoFlag) boolValue];
-}
-static void PRSetFlag(id obj) {
-    if (!obj) return;
-    objc_setAssociatedObject(obj, &kPRAutoFlag, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-#pragma mark - 商品详情页：单券领取
-// 来源：[SCSProductCouponContentCell _receiveCoupon]（无参数，最稳）
-%hook SCSProductCouponContentCell
-
-- (void)_receiveCoupon {
-    PRSaveEvent(@"product_coupon_tap", NSStringFromClass([self class]));
-    %orig;
-}
-
-// cell 显示后自动触发一次领取（带去重，延迟到下一 runloop 避免影响布局）
-- (void)didMoveToWindow {
-    %orig;
-    if (!PREnabled() || !PRAutoCoupon()) return;
-    if (PRFlag(self)) return;
-    if (self.window == nil) return;
-    PRSetFlag(self);
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+static void PRAlert(NSString *msg) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        __strong typeof(weakSelf) s = weakSelf;
-        if (!s) return;
-        if ([s respondsToSelector:@selector(_receiveCoupon)]) {
-            PRSaveEvent(@"product_coupon_auto", @"auto _receiveCoupon");
-            [s performSelector:@selector(_receiveCoupon)];
-        }
+        UIAlertView *av = [[UIAlertView alloc] initWithTitle:@"PriceRadar 已注入"
+                                                     message:msg
+                                                    delegate:nil
+                                           cancelButtonTitle:@"好的"
+                                           otherButtonTitles:nil];
+        [av show];
     });
 }
 
-%end
+#pragma mark - 通用 hook：直接替换 IMP，不依赖 substrate
 
-#pragma mark - 商品列表页：券入口点击
-// 来源：[FSSProductListRightView couponViewClicked:]
-%hook FSSProductListRightView
-
-- (void)couponViewClicked:(id)sender {
-    PRSaveEvent(@"list_coupon_entry", NSStringFromClass([self class]));
-    %orig;
+static IMP PRHook(const char *clsName, const char *selName, IMP newImp) {
+    Class cls = objc_getClass(clsName);
+    if (!cls) { PRLog([NSString stringWithFormat:@"MISS class %s", clsName]); return NULL; }
+    SEL sel = sel_registerName(selName);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) { PRLog([NSString stringWithFormat:@"MISS method %s %s", clsName, selName]); return NULL; }
+    IMP orig = method_getImplementation(m);
+    method_setImplementation(m, newImp);
+    PRLog([NSString stringWithFormat:@"HOOK OK %s %s", clsName, selName]);
+    return orig;
 }
 
-%end
+#pragma mark - 各 hook 的新实现
 
-#pragma mark - 优惠弹层：券点击 / 会员自动领券
-// 来源：PDPopPreferencesView
-%hook PDPopPreferencesView
-
-- (void)couponTapWithModel:(id)model indexPath:(id)indexPath {
-    PRSaveEvent(@"benefit_coupon_tap", [NSString stringWithFormat:@"%@ | %@", model, indexPath]);
-    %orig;
+static IMP orig_receiveCoupon = NULL;
+static void PR_receiveCoupon(id self, SEL _cmd) {
+    PRSaveEvent(@"product_coupon", NSStringFromClass([self class]));
+    PRAlert(@"商品券 hook 触发：_receiveCoupon");
+    if (orig_receiveCoupon) ((void(*)(id,SEL))orig_receiveCoupon)(self, _cmd);
 }
 
-- (void)forceOpenBrandMemberAutoGetCoupon:(id)arg {
+static IMP orig_memberCoupon = NULL;
+static void PR_memberCoupon(id self, SEL _cmd, id arg) {
     PRSaveEvent(@"member_auto_coupon", NSStringFromClass([self class]));
-    %orig;
+    if (orig_memberCoupon) ((void(*)(id,SEL,id))orig_memberCoupon)(self, _cmd, arg);
 }
 
-%end
+static IMP orig_couponTap = NULL;
+static void PR_couponTap(id self, SEL _cmd, id model, id indexPath) {
+    PRSaveEvent(@"benefit_coupon_tap", @"couponTapWithModel");
+    if (orig_couponTap) ((void(*)(id,SEL,id,id))orig_couponTap)(self, _cmd, model, indexPath);
+}
 
-#pragma mark - 购物车：批量领券（观察，签名按冒号数对应）
-// 来源：[SCartCheckoutHandle batchReceiveCouponList:type:showLoading:completion:]
-%hook SCartCheckoutHandle
-
-- (void)batchReceiveCouponList:(id)list type:(id)type showLoading:(BOOL)show completion:(id)completion {
+static IMP orig_batchReceive = NULL;
+static void PR_batchReceive(id self, SEL _cmd, id list, id type, BOOL show, id completion) {
     PRSaveEvent(@"cart_batch_receive", [NSString stringWithFormat:@"list=%@ type=%@", list, type]);
-    %orig;
+    if (orig_batchReceive) ((void(*)(id,SEL,id,id,BOOL,id))orig_batchReceive)(self, _cmd, list, type, show, completion);
 }
-
-%end
-
-#pragma mark - 可领券列表（观察）
-// 来源：SCSCartBatchReceiveCouponNetWork canReceiveCouponList
-%hook SCSCartBatchReceiveCouponNetWork
-
-- (void)setCanReceiveCouponList:(id)list {
-    PRSaveEvent(@"coupon_list_update", [NSString stringWithFormat:@"%lu", (unsigned long)[list isKindOfClass:[NSArray class]] ? [(NSArray *)list count] : 0]);
-    %orig;
-}
-
-%end
-
-#pragma mark - 网络层：只观察券接口 URL，透传原始 completion（不改回调）
-%hook NSURLSession
-
-- (NSURLSessionDataTask *)dataTaskWithRequest:(NSURLRequest *)request
-                            completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))completionHandler {
-    if (PREnabled()) {
-        NSString *u = request.URL.absoluteString ?: @"";
-        if ([u.lowercaseString rangeOfString:@"coupon"].location != NSNotFound) {
-            PRSaveEvent(@"coupon_api", [u substringToIndex:MIN((NSUInteger)120, u.length)]);
-        }
-    }
-    return %orig(request, completionHandler);
-}
-
-%end
 
 #pragma mark - 入口
 
-%ctor {
-    NSLog(@"[PriceRadar] PriceRadarTweak loaded for JD, enabled=%d auto=%d", PREnabled(), PRAutoCoupon());
+__attribute__((constructor)) static void PRInit(void) {
+    [@"" writeToFile:PRDebugPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    PRLog(@"=== PriceRadar dylib LOADED (v2 self-contained) ===");
+
+    orig_receiveCoupon = PRHook("SCSProductCouponContentCell", "_receiveCoupon", (IMP)PR_receiveCoupon);
+    orig_memberCoupon  = PRHook("PDPopPreferencesView", "forceOpenBrandMemberAutoGetCoupon:", (IMP)PR_memberCoupon);
+    orig_couponTap     = PRHook("PDPopPreferencesView", "couponTapWithModel:indexPath:", (IMP)PR_couponTap);
+    orig_batchReceive  = PRHook("SCartCheckoutHandle", "batchReceiveCouponList:type:showLoading:completion:", (IMP)PR_batchReceive);
+
+    PRLog(@"=== hook install done ===");
+    PRAlert(@"注入成功！调试文件 PriceRadar_debug.txt 已写入 /var/mobile/Media/。进入商品详情点券可触发。");
 }
