@@ -25,7 +25,10 @@ PriceRadarTweak_CFLAGS = -fobjc-arc \
                          -DPR_TWEAK_BUILD=1
 
 PriceRadarTweak_FRAMEWORKS = Foundation UIKit CoreFoundation
-PriceRadarTweak_LIBRARIES = substrate
+
+# v2 自包含：不用 substrate/MSHookMessageEx（巨魔注入环境没有该运行时）
+# 直接用 objc runtime method_setImplementation，因此不链接任何 tweak 库
+# PriceRadarTweak_LIBRARIES = substrate  <-- 故意去掉
 
 # 关键：强制 lld，否则系统 ld.bfd 报 "unrecognised emulation mode: llvm"
 PriceRadarTweak_LDFLAGS = -fuse-ld=lld -mlinker-version=951 -undefined dynamic_lookup
