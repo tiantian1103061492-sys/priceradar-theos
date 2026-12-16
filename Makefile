@@ -1,10 +1,10 @@
-# PriceRadarTweak —— 京东(TrollStore)注入式领券/价格记录 tweak
+# TaoPriceRadar —— 淘宝商品页比价/历史价记录 tweak
 # Linux + Theos + iPhoneOS16.5 SDK 交叉编译
 # 工具链配置参考已验证成功的 qsnnoad-build 工程
 
 TARGET := iphone:clang:16.5:14.0
 ARCHS = arm64
-INSTALL_TARGET_PROCESSES = com.360buy.jdmobile
+INSTALL_TARGET_PROCESSES = com.taobao.taobao4iphone
 
 DEBUG = 0
 FINALPACKAGE = 1
