@@ -1,5 +1,5 @@
 /*
- * PriceRadarTweak v7 —— 京东商品页悬浮面板（自包含，不依赖 substrate）
+ * PriceRadarTweak v8 —— 京东商品页悬浮面板（自包含，不依赖 substrate）
  *
  * v5 基于真机 syslog 证据修复（2026-12-16 抓包）：
  *  证据1: SKU 在 openApp.jdMobile://virtual?params=...%22skuId%22%3A%22100410832508%22 (跳转 scheme)
@@ -24,8 +24,17 @@
 
 static NSString *const PRCloudEndpoint = @"https://price-radar-jd.app.workbuddy.host";
 static NSString *const PRCloudKey = @"wbpk_UB4Epa73fn65JbLDcgIzFN_qLR4j6ox0KWh26BS8YkTWaLYVSc26KAj";
-static NSString *const PRLocalPrices = @"/var/mobile/Media/PriceRadar_prices.plist";
-static NSString *const PRVersion = @"v7";
+static NSString *PRLocalPricesPath(void) {
+    static NSString *path = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+        path = docs.count ? [docs objectAtIndex:0] stringByAppendingPathComponent:@"priceradar_prices.plist"
+                          : @"/var/mobile/Media/PriceRadar_prices.plist";
+    });
+    return path;
+}
+static NSString *const PRVersion = @"v8";
 static NSString *const PRCatB64 = @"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";
 static UIImage *PRCatImage(void) {
     static UIImage *img = nil;
@@ -196,12 +205,12 @@ static void PRAskAI(NSString *prompt, PRResultCB cb) {
 
 static void PRSaveLocalPrice(NSString *sku, double price) {
     @try {
-        NSMutableDictionary *all = [[NSMutableDictionary alloc] initWithContentsOfFile:PRLocalPrices] ?: [NSMutableDictionary dictionary];
+        NSMutableDictionary *all = [[NSMutableDictionary alloc] initWithContentsOfFile:PRLocalPricesPath()] ?: [NSMutableDictionary dictionary];
         NSMutableArray *arr = [[all objectForKey:sku] mutableCopy] ?: [NSMutableArray array];
         [arr addObject:@{@"p":@(price), @"t":[NSDate date]}];
         if (arr.count > 1000) [arr removeObjectsInRange:NSMakeRange(0, arr.count-1000)];
         [all setObject:arr forKey:sku];
-        [all writeToFile:PRLocalPrices atomically:YES];
+        BOOL ok = [all writeToFile:PRLocalPricesPath() atomically:YES]; PRLog([NSString stringWithFormat:@"本地缓存写入%@", ok?@"成功":@"失败"]);
     } @catch (NSException *e) { PRLog(@"本地保存失败"); }
 }
 
@@ -222,6 +231,17 @@ static double PRScanPriceRec(UIView *v, NSMutableSet *seen) {
     for (UIView *sub in v.subviews) { double s = PRScanPriceRec(sub, seen); if (s > best) best = s; }
     return best;
 }
+// 按 SKU 读取上次记住的价格（半自动核心：手动填一次，以后自动带出）
+static double PRCachedPriceForSKU(NSString *sku) {
+    if (!PRIsValidSKU(sku)) return 0;
+    NSDictionary *all = [NSDictionary dictionaryWithContentsOfFile:PRLocalPricesPath()];
+    NSArray *arr = [all objectForKey:sku];
+    if (![arr isKindOfClass:[NSArray class]] || arr.count == 0) return 0;
+    NSDictionary *last = [arr lastObject];
+    double p = [[last objectForKey:@"p"] doubleValue];
+    return (p > 0 && p < 1000000) ? p : 0;
+}
+
 static double PRScanPriceFromView(UIView *v) { return PRScanPriceRec(v, [NSMutableSet set]); }
 
 static NSString *PRScanSKUFromView(UIView *v, NSMutableSet *seen) {
@@ -304,7 +324,7 @@ static NSString *PRFindSKU(id vc, UIView *view) {
     self = [super initWithFrame:CGRectZero];
     if (self) {
         _sku = sku; _price = price; _hostVC = host;
-        _items = @[@"记录当前价到云端", @"查看历史价曲线", @"🤖 AI 组合领券分析", @"一键组合领券", @"算最优到手价", @"手动设置 SKU / 价格", @"导出诊断日志"];
+        _items = @[@"记录当前价到云端", @"查看历史价最低", @"算最优到手价", @"手动设置 SKU / 价格（记住）", @"导出诊断日志"];
         self.backgroundColor = [UIColor colorWithWhite:0.12 alpha:0.97];
         self.layer.cornerRadius = 16; self.clipsToBounds = YES;
 
@@ -366,7 +386,7 @@ static NSString *PRFindSKU(id vc, UIView *view) {
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"cell" forIndexPath:ip];
     c.textLabel.text = _items[ip.row];
-    c.textLabel.textColor = (ip.row == 2) ? [UIColor colorWithRed:0.4 green:0.9 blue:0.5 alpha:1] : [UIColor whiteColor];
+    c.textLabel.textColor = [UIColor whiteColor];
     c.backgroundColor = [UIColor clearColor]; c.selectionStyle = UITableViewCellSelectionStyleGray;
     return c;
 }
@@ -375,11 +395,9 @@ static NSString *PRFindSKU(id vc, UIView *view) {
     switch (ip.row) {
         case 0: [self actionRecord]; break;
         case 1: [self actionHistory]; break;
-        case 2: [self actionAICoupons]; break;
-        case 3: [self actionCoupons]; break;
-        case 4: [self actionBestPrice]; break;
-        case 5: [self actionManual]; break;
-        case 6: [self actionDiagnostics]; break;
+        case 2: [self actionBestPrice]; break;
+        case 3: [self actionManual]; break;
+        case 4: [self actionDiagnostics]; break;
     }
 }
 
@@ -396,7 +414,7 @@ static NSString *PRFindSKU(id vc, UIView *view) {
     [self alert:@"查询中" msg:@"正在从云端读取历史价…"];
     __weak typeof(self) weak = self;
     PRFetchHistory(_sku, ^(NSArray<NSDictionary *> *points) {
-        if (points.count == 0) { [weak alert:@"暂无历史" msg:@"这个 SKU 还没有价格记录。多点几次\"记录当前价\"，数据会累积。"]; return; }
+        if (points.count == 0) { [weak alert:@"暂无历史" msg:@"这个 SKU 还没有价格记录。先手动设置价格，再点\"记录当前价\"；多点几次不同时段的价格，就能算出历史最低。"]; return; }
         NSMutableArray *prices = [NSMutableArray array];
         double min30 = DBL_MAX, minAll = DBL_MAX;
         NSDate *now = [NSDate date];
@@ -596,7 +614,9 @@ static int PRReceiveCouponsInView(UIView *v, NSMutableSet *seen, int depth) {
         if (!PRIsValidSKU(sku)) { [weak alert:@"SKU 无效" msg:@"SKU 必须是 7-14 位纯数字"]; return; }
         weak.sku = sku; weak.price = pr;
         PRManualSKU = sku; PRManualSKUDate = [NSDate date]; PRManualPrice = pr;
+        PRSaveLocalPrice(sku, pr);   // 按 SKU 永久记住，下次自动带出
         [weak refreshInfo];
+        [weak alert:@"已记住" msg:[NSString stringWithFormat:@"SKU %@ 价格 ¥%.2f 已保存，下次打开自动带出。\n\n现在可以点\"记录当前价到云端\"开始累积历史价。", sku, pr]];
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self presentOnTop:ac];
@@ -653,7 +673,8 @@ static void PRShowPanel(UIViewController *vc) {
     for (UIView *v in vc.view.subviews)
         if ([v isKindOfClass:[PRPanelView class]]) { [v removeFromSuperview]; return; }
     NSString *sku = PRFindSKU(vc, vc.view);
-    double price = PRCapturedPrice > 0 ? PRCapturedPrice : PRScanPriceFromView(vc.view);
+    double price = PRCachedPriceForSKU(sku);
+    if (price <= 0) price = PRCapturedPrice > 0 ? PRCapturedPrice : PRScanPriceFromView(vc.view);
     if (price <= 0 && PRManualSKUDate && [[NSDate date] timeIntervalSinceDate:PRManualSKUDate] < 300) price = PRManualPrice;
     PRPanelView *panel = [[PRPanelView alloc] initWithSKU:sku price:price host:vc];
     CGFloat w = MIN(360, vc.view.bounds.size.width - 32);
@@ -813,7 +834,7 @@ static void PR_loadRequest(id self, SEL _cmd, NSURLRequest *req) {
 #pragma mark - 构造注入
 
 __attribute__((constructor)) static void PRInit(void) {
-    PRLog(@"PriceRadar v7 已加载");
+    PRLog(@"PriceRadar v8 已加载");
     Class vcClass = objc_getClass("WareInfoViewController");
     if (!vcClass) { PRLog(@"未找到 WareInfoViewController"); return; }
 
