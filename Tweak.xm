@@ -17,7 +17,7 @@
 #pragma mark - 配置
 static NSString *const PRCloudEndpoint = @"https://price-radar-jd.app.workbuddy.host";
 static NSString *const PRCloudKey = @"wbpk_UB4Epa73fn65JbLDcgIzFN_qLR4j6ox0KWh26BS8YkTWaLYVSc26KAj";
-static NSString *const PRVersion = @"TB-v7";
+static NSString *const PRVersion = @"TB-v8";
 static NSString *const PRPlatform = @"taobao";
 // 免密钥公开查券接口（羊毛线报 qlnode），实测可按真实商品链接返回券/券后价/领券链接
 static NSString *const PRCouponEndpoint = @"https://api.qlnode.com/mcp/promotion";
@@ -231,7 +231,16 @@ static void PRScanControllerPrice(UIViewController *vc, NSString *tag) {
         }
     }
     if (best > 0) PRSetPrice(best, [NSString stringWithFormat:@"页面UI(%@·%@)", tag, bestText]);
-    if (candCount > 0) PRLog([NSString stringWithFormat:@"扫描[%@] 文本数=%lu 价格候选=%d 选中=¥%.2f", tag, (unsigned long)out.count, candCount, best]);
+    if (candCount > 0) {
+        PRLog([NSString stringWithFormat:@"扫描[%@] 文本数=%lu 价格候选=%d 选中=¥%.2f", tag, (unsigned long)out.count, candCount, best]);
+    } else {
+        NSMutableArray *samples = [NSMutableArray array];
+        for (NSUInteger i = 0; i < out.count && samples.count < 6; i++) {
+            NSDictionary *d = [out objectAtIndex:i];
+            [samples addObject:[NSString stringWithFormat:@"(%.0fpt)%@", [[d objectForKey:@"f"] doubleValue], [d objectForKey:@"t"]]];
+        }
+        PRLog([NSString stringWithFormat:@"扫描[%@] 文本数=%lu 无价格候选，样例: %@", tag, (unsigned long)out.count, [samples componentsJoinedByString:@" | "]]);
+    }
     PRScanWebViews(vc.view, 0, tag);
 }
 
@@ -570,15 +579,32 @@ static NSString *PRReadClipboardTaobao(void);
         else detail = [NSString stringWithFormat:@"%@\n该商品暂无隐藏券。\n参考到手价:¥%.2f", title, fp];
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:(has ? @"查到券了" : @"暂无隐藏券") message:detail preferredStyle:UIAlertControllerStyleAlert];
         if (has) {
-            [ac addAction:[UIAlertAction actionWithTitle:@"一键领券下单" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-                NSString *purl = [info objectForKey:@"promotion_url"];
+            [ac addAction:[UIAlertAction actionWithTitle:@"一键领券下单(淘口令)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
                 NSString *copyText = [info objectForKey:@"copy_text"];
-                if (purl && purl.length) {
-                    NSURL *u = [NSURL URLWithString:purl];
-                    if (u && [[UIApplication sharedApplication] canOpenURL:u]) [[UIApplication sharedApplication] openURL:u];
-                } else if (copyText && copyText.length) {
+                NSString *purl = [info objectForKey:@"promotion_url"];
+                if (copyText.length) {
                     [UIPasteboard generalPasteboard].string = copyText;
-                    [weak alert:@"口令已复制" msg:@"打开淘宝即可自动弹出领券页面。"];
+                    PRLog(@"一键领券：复制淘口令，回淘宝首页");
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        UIAlertController *ac2 = [UIAlertController alertControllerWithTitle:@"淘口令已复制" message:@"点「去领券」回淘宝首页，淘宝会自动弹出领券窗口。\n\n若没弹：在首页搜索框长按粘贴口令，或点搜索框粘贴，即可进领券页。" preferredStyle:UIAlertControllerStyleAlert];
+                        [ac2 addAction:[UIAlertAction actionWithTitle:@"去领券" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+                            NSURL *tb = [NSURL URLWithString:@"taobao://"];
+                            if ([[UIApplication sharedApplication] respondsToSelector:@selector(openURL:options:completionHandler:)]) {
+                                [[UIApplication sharedApplication] openURL:tb options:@{} completionHandler:nil];
+                            } else {
+                                [[UIApplication sharedApplication] openURL:tb];
+                            }
+                        }]];
+                        [ac2 addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+                        UIViewController *top = [weak topVC];
+                        if (top) [top presentViewController:ac2 animated:YES completion:nil];
+                    });
+                    return;
+                }
+                if (purl.length) {
+                    // 没淘口令时只能复制链接（不要在外部 Safari 打开，会掉登录态）
+                    [UIPasteboard generalPasteboard].string = purl;
+                    [weak alert:@"领券链接已复制" msg:@"已复制领券链接，切回淘宝打开会自动识别。"];
                 }
             }]];
         }
