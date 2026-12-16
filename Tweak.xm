@@ -19,6 +19,20 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
+// 京东私有类不在公开 SDK 中，前向声明为 UIView 子类，让编译器认识 window / 消息发送
+@interface SCSProductCouponContentCell : UIView
+- (void)_receiveCoupon;
+@end
+@interface FSSProductListRightView : UIView
+@end
+@interface PDPopPreferencesView : UIView
+@end
+@interface SCartCheckoutHandle : NSObject
+@end
+@interface SCSCartBatchReceiveCouponNetWork : NSObject
+- (void)setCanReceiveCouponList:(id)list;
+@end
+
 static NSString *const PRAppGroup = @"group.com.priceradar.shared";
 static NSString *const PREnabledKey = @"pr_enabled";
 static NSString *const PRAutoCouponKey = @"pr_auto_coupon";
