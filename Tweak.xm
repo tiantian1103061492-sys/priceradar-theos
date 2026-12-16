@@ -17,7 +17,7 @@
 #pragma mark - 配置
 static NSString *const PRCloudEndpoint = @"https://price-radar-jd.app.workbuddy.host";
 static NSString *const PRCloudKey = @"wbpk_UB4Epa73fn65JbLDcgIzFN_qLR4j6ox0KWh26BS8YkTWaLYVSc26KAj";
-static NSString *const PRVersion = @"TB-v6";
+static NSString *const PRVersion = @"TB-v7";
 static NSString *const PRPlatform = @"taobao";
 // 免密钥公开查券接口（羊毛线报 qlnode），实测可按真实商品链接返回券/券后价/领券链接
 static NSString *const PRCouponEndpoint = @"https://api.qlnode.com/mcp/promotion";
@@ -128,7 +128,7 @@ static void PRSetPrice(double p, NSString *source) {
     }
 }
 
-// 从一段文字里解析 ¥ 价格
+// 从带 ¥ 的文字里解析价格
 static double PRParseYuan(NSString *s) {
     if (!s || s.length < 2 || s.length > 60) return 0;
     if ([s rangeOfString:@"¥"].location == NSNotFound &&
@@ -146,9 +146,29 @@ static double PRParseYuan(NSString *s) {
     return [[s substringWithRange:[m rangeAtIndex:1]] doubleValue];
 }
 
+// 标签文字 -> 价格。淘宝常见「¥」与数字分开渲染，所以纯数字且字号>=16 也认
+static double PRParsePriceText(NSString *s, double fontSize) {
+    if (!s || s.length < 1 || s.length > 50) return 0;
+    double p = PRParseYuan(s);
+    if (p > 0) return p;
+    if (fontSize < 16) return 0;
+    NSString *t = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([t hasSuffix:@"起"]) t = [t substringToIndex:t.length - 1];
+    if (t.length < 2 || t.length > 12) return 0;
+    static NSRegularExpression *re2 = nil;
+    static dispatch_once_t once2;
+    dispatch_once(&once2, ^{
+        re2 = [NSRegularExpression regularExpressionWithPattern:@"^[0-9]{1,7}(\\.[0-9]{1,2})?$" options:0 error:nil];
+    });
+    if (![re2 firstMatchInString:t options:0 range:NSMakeRange(0, t.length)]) return 0;
+    return [t doubleValue];
+}
+
 static void PRCollectPriceTexts(UIView *v, NSMutableArray *out, int depth) {
-    if (!v || depth > 14 || out.count > 300) return;
+    if (!v || depth > 14 || out.count > 400) return;
     if (v.hidden || v.alpha < 0.05) return;
+    // 跳过插件自己的面板，别把自己显示的“当前价”当页面价
+    if ([v isKindOfClass:NSClassFromString(@"PRPanelView")]) return;
     if ([v isKindOfClass:[UILabel class]]) {
         UILabel *l = (UILabel *)v;
         if (l.text.length && l.text.length < 50) {
@@ -191,20 +211,27 @@ static void PRScanControllerPrice(UIViewController *vc, NSString *tag) {
     NSMutableArray *out = [NSMutableArray array];
     PRCollectPriceTexts(vc.view, out, 0);
     double best = 0, bestFont = 0;
+    BOOL bestHasYuan = NO;
     NSString *bestText = nil;
-    int shown = 0;
+    int shown = 0, candCount = 0;
     for (NSDictionary *d in out) {
         NSString *t = [d objectForKey:@"t"];
         double f = [[d objectForKey:@"f"] doubleValue];
-        double p = PRParseYuan(t);
+        double p = PRParsePriceText(t, f);
         if (p <= 0) continue;
+        candCount++;
+        BOOL hasYuan = ([t rangeOfString:@"¥"].location != NSNotFound) || ([t rangeOfString:@"￥"].location != NSNotFound);
         if (shown < 12) {
             PRLog([NSString stringWithFormat:@"候选价[%@] ¥%.2f 字号%.0f 文=%@", tag, p, f, t]);
             shown++;
         }
-        if (best <= 0 || f > bestFont) { best = p; bestFont = f; bestText = t; }
+        // 字号大优先；同字号带¥的优先
+        if (best <= 0 || f > bestFont + 0.01 || (fabs(f - bestFont) <= 0.01 && hasYuan && !bestHasYuan)) {
+            best = p; bestFont = f; bestHasYuan = hasYuan; bestText = t;
+        }
     }
     if (best > 0) PRSetPrice(best, [NSString stringWithFormat:@"页面UI(%@·%@)", tag, bestText]);
+    if (candCount > 0) PRLog([NSString stringWithFormat:@"扫描[%@] 文本数=%lu 价格候选=%d 选中=¥%.2f", tag, (unsigned long)out.count, candCount, best]);
     PRScanWebViews(vc.view, 0, tag);
 }
 
@@ -247,6 +274,15 @@ static void PRScanResponseForPrice(NSData *data, NSURL *url) {
 #pragma mark - 云端价格 API（自己的库，platform=taobao）
 typedef void (^PRHistoryCB)(NSArray<NSDictionary *> *points);
 static void PRUploadPrice(NSString *sku, double price) {
+    static NSString *lastSku = nil;
+    static double lastPrice = 0;
+    static NSDate *lastTime = nil;
+    if (sku && [sku isEqualToString:lastSku] && fabs(price - lastPrice) < 0.004 &&
+        lastTime && [[NSDate date] timeIntervalSinceDate:lastTime] < 1800) {
+        PRLog([NSString stringWithFormat:@"跳过重复上传 sku=%@ price=%.2f", sku, price]);
+        return;
+    }
+    lastSku = sku; lastPrice = price; lastTime = [NSDate date];
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:
         [NSURL URLWithString:[NSString stringWithFormat:@"%@/.cloud/database/rest/price_history", PRCloudEndpoint]]];
     req.HTTPMethod = @"POST";
@@ -740,7 +776,7 @@ static void PR_viewDidAppear(id self, SEL _cmd, BOOL animated) {
     btn.center = c;
     PRLog([NSString stringWithFormat:@"商品页显示 itemId=%@", PRCapturedItemId ?: @"未识别"]);
     // 多点延迟扫描页面文字抓当前价（页面有动画/异步渲染，扫早了可能没价）
-    for (NSNumber *d in @[@0.6, @1.8, @3.2]) {
+    for (NSNumber *d in @[@0.6, @1.8, @3.2, @5.0]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             PRScanControllerPrice(vc, [NSString stringWithFormat:@"%.1fs", d.doubleValue]);
         });
