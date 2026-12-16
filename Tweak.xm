@@ -17,7 +17,7 @@
 #pragma mark - 配置
 static NSString *const PRCloudEndpoint = @"https://price-radar-jd.app.workbuddy.host";
 static NSString *const PRCloudKey = @"wbpk_UB4Epa73fn65JbLDcgIzFN_qLR4j6ox0KWh26BS8YkTWaLYVSc26KAj";
-static NSString *const PRVersion = @"TB-v5";
+static NSString *const PRVersion = @"TB-v6";
 static NSString *const PRPlatform = @"taobao";
 // 免密钥公开查券接口（羊毛线报 qlnode），实测可按真实商品链接返回券/券后价/领券链接
 static NSString *const PRCouponEndpoint = @"https://api.qlnode.com/mcp/promotion";
@@ -102,6 +102,8 @@ static NSString *PRManualItemId = nil;
 static double PRManualPrice = 0;
 static NSDate *PRManualDate = nil;
 static double PRCapturedPrice = 0;
+static NSString *PRPriceSource = @"无";
+static BOOL PRPriceFromUI = NO;
 static void PRSetItemId(NSString *sid, NSString *source) {
     if (!PRIsValidItemId(sid)) return;
     // 防串ID：已有更长(更可信)的ID时，不用更短的覆盖
@@ -110,6 +112,135 @@ static void PRSetItemId(NSString *sid, NSString *source) {
         PRCapturedItemId = sid;
         PRItemSource = source ?: @"未知";
         PRLog([NSString stringWithFormat:@"捕获商品ID=%@ 来源=%@", sid, PRItemSource]);
+    }
+}
+
+#pragma mark - 当前价自动捕获（页面UI文字 / 接口响应兜底）
+static void PRSetPrice(double p, NSString *source) {
+    if (p <= 0 || p > 10000000) return;
+    BOOL isUI = [source hasPrefix:@"页面"] || [source hasPrefix:@"网页"];
+    if (!isUI && PRPriceFromUI) return;
+    if (isUI) PRPriceFromUI = YES;
+    if (fabs(p - PRCapturedPrice) > 0.004 || ![source isEqualToString:PRPriceSource]) {
+        PRCapturedPrice = p;
+        PRPriceSource = source ?: @"未知";
+        PRLog([NSString stringWithFormat:@"捕获当前价=¥%.2f 来源=%@", p, PRPriceSource]);
+    }
+}
+
+// 从一段文字里解析 ¥ 价格
+static double PRParseYuan(NSString *s) {
+    if (!s || s.length < 2 || s.length > 60) return 0;
+    if ([s rangeOfString:@"¥"].location == NSNotFound &&
+        [s rangeOfString:@"￥"].location == NSNotFound &&
+        [s rangeOfString:@"元"].location == NSNotFound) return 0;
+    NSArray *bad = @[@"月供", @"免息", @"运费", @"已售", @"人付款", @"人收货", @"定金", @"尾款", @"积分", @"红包"];
+    for (NSString *b in bad) if ([s rangeOfString:b].location != NSNotFound) return 0;
+    static NSRegularExpression *re = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        re = [NSRegularExpression regularExpressionWithPattern:@"[¥￥]\\s*([0-9]{1,7}(?:\\.[0-9]{1,2})?)" options:0 error:nil];
+    });
+    NSTextCheckingResult *m = [re firstMatchInString:s options:0 range:NSMakeRange(0, s.length)];
+    if (!m || m.numberOfRanges < 2) return 0;
+    return [[s substringWithRange:[m rangeAtIndex:1]] doubleValue];
+}
+
+static void PRCollectPriceTexts(UIView *v, NSMutableArray *out, int depth) {
+    if (!v || depth > 14 || out.count > 300) return;
+    if (v.hidden || v.alpha < 0.05) return;
+    if ([v isKindOfClass:[UILabel class]]) {
+        UILabel *l = (UILabel *)v;
+        if (l.text.length && l.text.length < 50) {
+            [out addObject:@{@"t": l.text, @"f": @(l.font.pointSize)}];
+        }
+    } else if ([v respondsToSelector:NSSelectorFromString(@"text")]) {
+        @try {
+            id txt = [v valueForKey:@"text"];
+            if ([txt isKindOfClass:[NSString class]] && [(NSString *)txt length] > 0 && [(NSString *)txt length] < 50) {
+                double fs = 12;
+                @try { id f = [v valueForKey:@"font"]; if (f && [f respondsToSelector:@selector(pointSize)]) fs = [(UIFont *)f pointSize]; } @catch (NSException *e) {}
+                [out addObject:@{@"t": txt, @"f": @(fs)}];
+            }
+        } @catch (NSException *e) {}
+    }
+    for (UIView *sub in v.subviews) PRCollectPriceTexts(sub, out, depth + 1);
+}
+
+@protocol PRWKJS <NSObject>
+- (void)evaluateJavaScript:(NSString *)js completionHandler:(void (^)(id, NSError *))handler;
+@end
+
+static void PRScanWebViews(UIView *v, int depth, NSString *tag) {
+    if (!v || depth > 14) return;
+    if ([v isKindOfClass:NSClassFromString(@"WKWebView")]) {
+        NSString *js = @"(function(){try{return (document.body&&document.body.innerText)?document.body.innerText.substring(0,4000):'';}catch(e){return '';}})()";
+        id<PRWKJS> wv = (id<PRWKJS>)v;
+        [wv evaluateJavaScript:js completionHandler:^(id res, NSError *err) {
+            if ([res isKindOfClass:[NSString class]] && [(NSString *)res length] > 0) {
+                double p = PRParseYuan((NSString *)res);
+                if (p > 0) PRSetPrice(p, [NSString stringWithFormat:@"网页文本(%@)", tag]);
+            }
+        }];
+    }
+    for (UIView *sub in v.subviews) PRScanWebViews(sub, depth + 1, tag);
+}
+
+static void PRScanControllerPrice(UIViewController *vc, NSString *tag) {
+    if (!vc || ![vc isViewLoaded] || !vc.view) return;
+    NSMutableArray *out = [NSMutableArray array];
+    PRCollectPriceTexts(vc.view, out, 0);
+    double best = 0, bestFont = 0;
+    NSString *bestText = nil;
+    int shown = 0;
+    for (NSDictionary *d in out) {
+        NSString *t = [d objectForKey:@"t"];
+        double f = [[d objectForKey:@"f"] doubleValue];
+        double p = PRParseYuan(t);
+        if (p <= 0) continue;
+        if (shown < 12) {
+            PRLog([NSString stringWithFormat:@"候选价[%@] ¥%.2f 字号%.0f 文=%@", tag, p, f, t]);
+            shown++;
+        }
+        if (best <= 0 || f > bestFont) { best = p; bestFont = f; bestText = t; }
+    }
+    if (best > 0) PRSetPrice(best, [NSString stringWithFormat:@"页面UI(%@·%@)", tag, bestText]);
+    PRScanWebViews(vc.view, 0, tag);
+}
+
+// 网络响应里价格字段（仅作兜底，界面文字优先）
+static void PRScanResponseForPrice(NSData *data, NSURL *url) {
+    if (!data || data.length == 0 || data.length > 3000000) return;
+    NSString *host = url.host ?: @"";
+    if ([host rangeOfString:@"workbuddy"].location != NSNotFound) return;
+    if ([host rangeOfString:@"qlnode"].location != NSNotFound) return;
+    static int scanCount = 0;
+    if (scanCount > 40) return;
+    NSString *s = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (!s || s.length < 10) return;
+    static NSRegularExpression *re = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        re = [NSRegularExpression regularExpressionWithPattern:@"\"(priceText|priceShow|price|salePrice|promotionPrice|nowPrice|currentPrice|originalPrice|reservePrice)\"\\s*:\\s*\"?([¥￥]?[0-9]{1,7}(?:\\.[0-9]{1,2})?)\"?" options:0 error:nil];
+    });
+    NSArray *ms = [re matchesInString:s options:0 range:NSMakeRange(0, s.length)];
+    if (!ms.count) return;
+    scanCount++;
+    int shown = 0;
+    for (NSTextCheckingResult *m in ms) {
+        if (m.numberOfRanges < 3) continue;
+        NSString *field = [s substringWithRange:[m rangeAtIndex:1]];
+        NSString *val = [s substringWithRange:[m rangeAtIndex:2]];
+        NSCharacterSet *sym = [NSCharacterSet characterSetWithCharactersInString:@"¥￥"];
+        double p = [[val stringByTrimmingCharactersInSet:sym] doubleValue];
+        if (p <= 0) continue;
+        if (shown < 6) {
+            PRLog([NSString stringWithFormat:@"接口价字段 %@=%@ (%@)", field, val, url.lastPathComponent ?: @""]);
+            shown++;
+        }
+        if ([field isEqualToString:@"priceText"] || [field isEqualToString:@"priceShow"]) {
+            PRSetPrice(p, [NSString stringWithFormat:@"接口:%@", field]);
+        }
     }
 }
 
@@ -343,12 +474,12 @@ static NSString *PRReadClipboardTaobao(void);
 }
 - (void)refreshInfo {
     if (_price <= 0)
-        _info.text = [NSString stringWithFormat:@"商品ID:%@ 来源:%@\n价格未自动抓到，点「手动设置」填一次", _sku ?: @"未识别", PRItemSource];
+        _info.text = [NSString stringWithFormat:@"商品ID:%@ 来源:%@\n价格未抓到，点「手动设置」填一次", _sku ?: @"未识别", PRItemSource];
     else
-        _info.text = [NSString stringWithFormat:@"商品ID:%@  来源:%@\n当前价:¥%.2f", _sku ?: @"未识别", PRItemSource, _price];
+        _info.text = [NSString stringWithFormat:@"商品ID:%@ 来源:%@\n当前价:¥%.2f (%@)", _sku ?: @"未识别", PRItemSource, _price, PRPriceSource];
 }
 - (void)setSku:(NSString *)sku price:(double)p {
-    _sku = sku; _price = p; PRCapturedItemId = sku; PRItemSource = @"手动";
+    _sku = sku; _price = p; PRCapturedItemId = sku; PRItemSource = @"手动"; PRPriceSource = @"手动";
     [self refreshInfo];
 }
 - (void)close { [self removeFromSuperview]; }
@@ -438,7 +569,11 @@ static NSString *PRReadClipboardTaobao(void);
 }
 - (void)actionRecord {
     if (!PRIsValidItemId(_sku)) { [self alert:@"商品ID未识别" msg:@"请点「手动设置 商品ID / 价格」填入后再记录。"]; return; }
-    if (_price <= 0) { [self alert:@"价格为空" msg:@"请先手动设置价格，再记录。"]; return; }
+    if (_price <= 0 && _hostVC) {
+        PRScanControllerPrice(_hostVC, @"记录前");
+        if (PRCapturedPrice > 0) { _price = PRCapturedPrice; [self refreshInfo]; }
+    }
+    if (_price <= 0) { [self alert:@"价格为空" msg:@"页面没扫描到价格，请先手动设置价格，再记录。"]; return; }
     PRUploadPrice(_sku, _price);
     PRSaveLocalPrice(_sku, _price);
     [self alert:@"已记录" msg:[NSString stringWithFormat:@"商品ID %@ 价格 ¥%.2f 已上传到你的云端。\n不同时段多记几次，历史最低才准。", _sku, _price]];
@@ -565,6 +700,7 @@ static void PRShowPanel(UIViewController *vc) {
 
 static void PR_onFloatTap(id self, SEL _cmd) {
     if (PRFloatDidDrag) { PRFloatDidDrag = NO; return; }
+    PRScanControllerPrice((UIViewController *)self, @"点击");
     PRShowPanel((UIViewController *)self);
 }
 
@@ -603,6 +739,12 @@ static void PR_viewDidAppear(id self, SEL _cmd, BOOL animated) {
     btn.bounds = CGRectMake(0, 0, size, size);
     btn.center = c;
     PRLog([NSString stringWithFormat:@"商品页显示 itemId=%@", PRCapturedItemId ?: @"未识别"]);
+    // 多点延迟扫描页面文字抓当前价（页面有动画/异步渲染，扫早了可能没价）
+    for (NSNumber *d in @[@0.6, @1.8, @3.2]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            PRScanControllerPrice(vc, [NSString stringWithFormat:@"%.1fs", d.doubleValue]);
+        });
+    }
 }
 
 #pragma mark - hook URL scheme / 网络请求抓商品ID
@@ -659,7 +801,13 @@ static NSURLSessionDataTask *PR_dataTaskCB(id self, SEL _cmd, NSURLRequest *req,
         NSString *found = PRExtractItemId(bs);
         if (found) PRSetItemId(found, @"POST body");
     }
-    return orig_dataTaskCB ? orig_dataTaskCB(self, _cmd, req, cb) : nil;
+    if (!orig_dataTaskCB) return nil;
+    if (!cb) return orig_dataTaskCB(self, _cmd, req, cb);
+    PRNetCB wrapped = ^(NSData *data, NSURLResponse *resp, NSError *err) {
+        @try { PRScanResponseForPrice(data, req.URL); } @catch (NSException *e) {}
+        cb(data, resp, err);
+    };
+    return orig_dataTaskCB(self, _cmd, req, wrapped);
 }
 static void (*orig_loadRequest)(id, SEL, NSURLRequest *) = NULL;
 static void PR_loadRequest(id self, SEL _cmd, NSURLRequest *req) {
