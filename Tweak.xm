@@ -659,6 +659,7 @@ static void PRAutoFetchPrice(NSString *itemId);
                         }
                     });
                 }]];
+            }
             [ac addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
             UIViewController *top = [strong topVC];
             if (top) [top presentViewController:ac animated:YES completion:nil];
