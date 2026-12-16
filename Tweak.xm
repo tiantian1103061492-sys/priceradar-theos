@@ -1,5 +1,5 @@
 /*
- * PriceRadarTweak v6 —— 京东商品页悬浮面板（自包含，不依赖 substrate）
+ * PriceRadarTweak v7 —— 京东商品页悬浮面板（自包含，不依赖 substrate）
  *
  * v5 基于真机 syslog 证据修复（2026-12-16 抓包）：
  *  证据1: SKU 在 openApp.jdMobile://virtual?params=...%22skuId%22%3A%22100410832508%22 (跳转 scheme)
@@ -25,7 +25,7 @@
 static NSString *const PRCloudEndpoint = @"https://price-radar-jd.app.workbuddy.host";
 static NSString *const PRCloudKey = @"wbpk_UB4Epa73fn65JbLDcgIzFN_qLR4j6ox0KWh26BS8YkTWaLYVSc26KAj";
 static NSString *const PRLocalPrices = @"/var/mobile/Media/PriceRadar_prices.plist";
-static NSString *const PRVersion = @"v6";
+static NSString *const PRVersion = @"v7";
 static NSString *const PRCatB64 = @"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";
 static UIImage *PRCatImage(void) {
     static UIImage *img = nil;
@@ -91,6 +91,7 @@ static NSString *PRCapturedSKU = nil;
 static NSString *PRManualSKU = nil;
 static NSDate *PRManualSKUDate = nil;
 static double PRManualPrice = 0;
+static double PRCapturedPrice = 0;   // 从网络响应解析出的真实价格
 
 #pragma mark - 云端价格 API
 
@@ -356,7 +357,10 @@ static NSString *PRFindSKU(id vc, UIView *view) {
     return self;
 }
 - (void)close { [self removeFromSuperview]; }
-- (void)refreshInfo { _info.text = [NSString stringWithFormat:@"SKU:%@  当前价:¥%.2f", self.sku ?: @"未识别", self.price]; }
+- (void)refreshInfo {
+    if (PRCapturedPrice > 0) self.price = PRCapturedPrice;
+    _info.text = [NSString stringWithFormat:@"SKU:%@  当前价:¥%.2f", self.sku ?: @"未识别", self.price];
+}
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return _items.count; }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -649,7 +653,7 @@ static void PRShowPanel(UIViewController *vc) {
     for (UIView *v in vc.view.subviews)
         if ([v isKindOfClass:[PRPanelView class]]) { [v removeFromSuperview]; return; }
     NSString *sku = PRFindSKU(vc, vc.view);
-    double price = PRScanPriceFromView(vc.view);
+    double price = PRCapturedPrice > 0 ? PRCapturedPrice : PRScanPriceFromView(vc.view);
     if (price <= 0 && PRManualSKUDate && [[NSDate date] timeIntervalSinceDate:PRManualSKUDate] < 300) price = PRManualPrice;
     PRPanelView *panel = [[PRPanelView alloc] initWithSKU:sku price:price host:vc];
     CGFloat w = MIN(360, vc.view.bounds.size.width - 32);
@@ -700,6 +704,51 @@ static void PR_onFloatTap(id self, SEL _cmd) {
 
 #pragma mark - Hook 网络/Scheme/WebView 捕获 SKU
 
+// 从网络响应 JSON 解析真实价格（京东 wareBusiness / price 接口）
+static void PRParsePriceFromData(NSData *data, NSURLResponse *resp) {
+    if (!data || data.length < 30 || data.length > 3*1024*1024) return;
+    NSString *s = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (!s) return;
+    // 只处理可能是价格接口的响应
+    NSString *u = resp.URL.absoluteString ?: @"";
+    BOOL isPriceAPI = ([u rangeOfString:@"price"].location != NSNotFound ||
+                       [u rangeOfString:@"wareBusiness"].location != NSNotFound ||
+                       [s rangeOfString:@"jdPrice"].location != NSNotFound ||
+                       [s rangeOfString:@"priceInfo"].location != NSNotFound);
+    BOOL isPriceGuard = isPriceAPI;
+    (void)isPriceGuard;
+    if (!isPriceGuard) return;
+    // 记录响应片段用于诊断（含价格关键词才记）
+    BOOL hasPriceKey = ([s rangeOfString:@"jdPrice"].location != NSNotFound) ||
+                       ([s rangeOfString:@"\"p\""].location != NSNotFound) ||
+                       ([s rangeOfString:@"priceInfo"].location != NSNotFound);
+    if (hasPriceKey) {
+        NSString *tag = [u componentsSeparatedByString:@"?"].firstObject ?: u;
+        NSString *snippet = s.length > 500 ? [s substringToIndex:500] : s;
+        PRLog([NSString stringWithFormat:@"价格响应 %@ => %@", [tag substringToIndex:MIN(tag.length,90)], snippet]);
+    }
+    // 按可信度提取价格字段
+    NSArray *pats = @[
+        @"\"jdPrice\"\\s*:\\s*\"?([0-9]+\\.?[0-9]*)",
+        @"\"price\"\\s*:\\s*\"?([0-9]+\\.?[0-9]*)",
+        @"\"p\"\\s*:\\s*\"?([0-9]+\\.?[0-9]*)",
+        @"\"mprice\"\\s*:\\s*\"?([0-9]+\\.?[0-9]*)",
+    ];
+    for (NSString *pstr in pats) {
+        NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:pstr options:0 error:nil];
+        NSTextCheckingResult *m = [re firstMatchInString:s options:0 range:NSMakeRange(0, s.length)];
+        if (m && [m numberOfRanges] >= 2) {
+            double v = [[s substringWithRange:[m rangeAtIndex:1]] doubleValue];
+            if (v > 0.5 && v < 500000) {
+                if (fabs(PRCapturedPrice - v) > 0.001)
+                    PRLog([NSString stringWithFormat:@"价格捕获=%.2f 字段=%@", v, pstr]);
+                PRCapturedPrice = v;
+                return;
+            }
+        }
+    }
+}
+
 static void PRParseSKUFromRequest(NSURLRequest *req) {
     if (PRIsValidSKU(PRCapturedSKU)) return;
     NSString *s = PRExtractSKUFromText(req.URL.absoluteString ?: @"");
@@ -715,7 +764,15 @@ typedef void (^PRNetCB)(NSData *, NSURLResponse *, NSError *);
 static NSURLSessionDataTask *(*orig_dataTaskCB)(id, SEL, NSURLRequest *, PRNetCB) = NULL;
 static NSURLSessionDataTask *PR_dataTaskCB(id self, SEL _cmd, NSURLRequest *req, PRNetCB cb) {
     PRParseSKUFromRequest(req);
-    return orig_dataTaskCB ? orig_dataTaskCB(self, _cmd, req, cb) : nil;
+    PRNetCB wrapped = nil;
+    if (cb) {
+        PRNetCB inner = [cb copy];
+        wrapped = ^(NSData *data, NSURLResponse *resp, NSError *error) {
+            PRParsePriceFromData(data, resp);
+            inner(data, resp, error);
+        };
+    }
+    return orig_dataTaskCB ? orig_dataTaskCB(self, _cmd, req, wrapped) : nil;
 }
 static NSURLSessionDataTask *(*orig_dataTask)(id, SEL, NSURLRequest *) = NULL;
 static NSURLSessionDataTask *PR_dataTask(id self, SEL _cmd, NSURLRequest *req) {
@@ -756,7 +813,7 @@ static void PR_loadRequest(id self, SEL _cmd, NSURLRequest *req) {
 #pragma mark - 构造注入
 
 __attribute__((constructor)) static void PRInit(void) {
-    PRLog(@"PriceRadar v6 已加载");
+    PRLog(@"PriceRadar v7 已加载");
     Class vcClass = objc_getClass("WareInfoViewController");
     if (!vcClass) { PRLog(@"未找到 WareInfoViewController"); return; }
 
