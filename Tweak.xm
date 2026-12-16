@@ -17,7 +17,7 @@
 #pragma mark - 配置
 static NSString *const PRCloudEndpoint = @"https://price-radar-jd.app.workbuddy.host";
 static NSString *const PRCloudKey = @"wbpk_UB4Epa73fn65JbLDcgIzFN_qLR4j6ox0KWh26BS8YkTWaLYVSc26KAj";
-static NSString *const PRVersion = @"TB-v3";
+static NSString *const PRVersion = @"TB-v4";
 static NSString *const PRPlatform = @"taobao";
 // 免密钥公开查券接口（羊毛线报 qlnode），实测可按真实商品链接返回券/券后价/领券链接
 static NSString *const PRCouponEndpoint = @"https://api.qlnode.com/mcp/promotion";
@@ -372,10 +372,15 @@ static NSString *PRDeepFindItemId(id obj, NSMutableSet *visited, int depth) {
 // 一键查券：自动问第三方免密钥接口，拿券 + 券后价 + 领券链接
 - (void)actionCoupon {
     NSString *url = PRCapturedProductURL;
+    // 没抓到真实短链时，自动用商品ID拼链接兜底（全自动查券，不再要求手动贴链接）
+    if (!url && PRIsValidItemId(_sku)) {
+        url = [NSString stringWithFormat:@"https://item.taobao.com/item.htm?id=%@", _sku];
+    }
     if (!url) {
-        [self alert:@"查券需要商品链接" msg:@"没抓到商品链接。请点「手动设置商品链接」，把商品分享口令或 m.tb.cn 短链贴进来，之后就能全自动查券了。"];
+        [self alert:@"未识别商品" msg:@"还没识别到商品ID。请先进商品详情页，或点「手动设置 商品ID / 价格」填一次。"];
         return;
     }
+    PRLog([NSString stringWithFormat:@"开始查券 url=%@", url]);
     __weak typeof(self) weak = self;
     [self alert:@"查券中" msg:@"正在查询优惠券和券后价…"];
     PRQueryCoupon(url, ^(NSDictionary *info, NSString *message) {
