@@ -17,8 +17,10 @@
 #pragma mark - 配置
 static NSString *const PRCloudEndpoint = @"https://price-radar-jd.app.workbuddy.host";
 static NSString *const PRCloudKey = @"wbpk_UB4Epa73fn65JbLDcgIzFN_qLR4j6ox0KWh26BS8YkTWaLYVSc26KAj";
-static NSString *const PRVersion = @"TB-v2";
+static NSString *const PRVersion = @"TB-v3";
 static NSString *const PRPlatform = @"taobao";
+// 免密钥公开查券接口（羊毛线报 qlnode），实测可按真实商品链接返回券/券后价/领券链接
+static NSString *const PRCouponEndpoint = @"https://api.qlnode.com/mcp/promotion";
 static NSString *const PRCatB64 = @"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";
 static UIImage *PRCatImage(void) {
     static UIImage *img = nil;
@@ -94,6 +96,7 @@ static NSString *PRExtractItemId(NSString *s) {
 }
 
 static NSString *PRCapturedItemId = nil;
+static NSString *PRCapturedProductURL = nil;   // 抓到的真实商品链接/口令（查券用）
 static NSString *PRItemSource = @"无";
 static NSString *PRManualItemId = nil;
 static double PRManualPrice = 0;
@@ -147,6 +150,70 @@ static void PRFetchHistory(NSString *sku, PRHistoryCB cb) {
         }
         PRLog([NSString stringWithFormat:@"读历史 sku=%@ 条数=%lu HTTP=%ld", sku, (unsigned long)result.count, (long)[(NSHTTPURLResponse *)resp statusCode]]);
         dispatch_async(dispatch_get_main_queue(), ^{ if (cb) cb(result); });
+    }];
+    [task resume];
+}
+
+#pragma mark - 免密钥查券 API（qlnode MCP，JSON-RPC over SSE）
+typedef void (^PRCouponCB)(NSDictionary *info, NSString *message);
+// 解析 MCP 的 SSE 响应：找到 "data:" 行 -> JSON -> result.structuredContent
+static NSDictionary *PRParseMCPResponse(NSData *data) {
+    if (!data) return nil;
+    NSString *txt = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (!txt) return nil;
+    NSString *jsonLine = nil;
+    for (NSString *line in [txt componentsSeparatedByString:@"\n"]) {
+        NSString *t = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if ([t hasPrefix:@"data:"]) { jsonLine = [t substringFromIndex:5]; break; }
+    }
+    if (!jsonLine) jsonLine = txt;
+    id root = [NSJSONSerialization JSONObjectWithData:[jsonLine dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    if (![root isKindOfClass:[NSDictionary class]]) return nil;
+    NSDictionary *result = [root objectForKey:@"result"];
+    if (![result isKindOfClass:[NSDictionary class]]) return nil;
+    NSDictionary *sc = [result objectForKey:@"structuredContent"];
+    if ([sc isKindOfClass:[NSDictionary class]]) return sc;
+    // 兜底：content[0].text 里可能再嵌一层 JSON
+    NSArray *content = [result objectForKey:@"content"];
+    if ([content isKindOfClass:[NSArray class]] && content.count) {
+        NSString *ct = [[content objectAtIndex:0] objectForKey:@"text"];
+        if (ct) {
+            id inner = [NSJSONSerialization JSONObjectWithData:[ct dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+            if ([inner isKindOfClass:[NSDictionary class]]) return inner;
+        }
+    }
+    return nil;
+}
+static void PRQueryCoupon(NSString *productURL, PRCouponCB cb) {
+    if (!productURL || !productURL.length) {
+        if (cb) cb(nil, @"没有可用的商品链接");
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:PRCouponEndpoint]];
+    req.HTTPMethod = @"POST";
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [req setValue:@"application/json, text/event-stream" forHTTPHeaderField:@"Accept"];
+    req.timeoutInterval = 30;
+    NSDictionary *payload = @{
+        @"jsonrpc": @"2.0", @"id": @1, @"method": @"tools/call",
+        @"params": @{ @"name": @"query_product_coupon",
+                      @"arguments": @{ @"content": productURL } }
+    };
+    req.HTTPBody = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req
+        completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        NSDictionary *info = PRParseMCPResponse(data);
+        NSString *msg = nil;
+        if (info) {
+            msg = [info objectForKey:@"message"];
+        } else if (err) {
+            msg = err.localizedDescription;
+        } else {
+            msg = [NSString stringWithFormat:@"查券失败 HTTP=%ld", (long)[(NSHTTPURLResponse *)resp statusCode]];
+        }
+        PRLog([NSString stringWithFormat:@"查券 url=%@ 有券=%@ 券后价=%@ msg=%@",
+               productURL, [info objectForKey:@"has_coupon"], [info objectForKey:@"final_price"], msg]);
+        dispatch_async(dispatch_get_main_queue(), ^{ if (cb) cb(info, msg); });
     }];
     [task resume];
 }
@@ -236,7 +303,7 @@ static NSString *PRDeepFindItemId(id obj, NSMutableSet *visited, int depth) {
         double cached = PRCachedPriceForSKU(sid);
         if (_price <= 0 && cached > 0) _price = cached;
         if (_price <= 0 && PRManualDate && [[NSDate date] timeIntervalSinceDate:PRManualDate] < 600) _price = PRManualPrice;
-        _items = @[@"记录当前价到云端", @"查看历史最低价", @"算最优到手价", @"手动设置 商品ID / 价格", @"导出诊断日志"];
+        _items = @[@"一键查券(领券+券后价)", @"记录当前价到云端", @"查看历史最低价", @"算最优到手价", @"手动设置 商品ID / 价格", @"手动设置商品链接(查券用)", @"导出诊断日志"];
         [self setupUI];
         PRLog([NSString stringWithFormat:@"面板打开 itemId=%@ 来源=%@ price=%.2f", _sku ?: @"未识别", PRItemSource, _price]);
     }
@@ -246,7 +313,7 @@ static NSString *PRDeepFindItemId(id obj, NSMutableSet *visited, int depth) {
     self.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.96];
     self.layer.cornerRadius = 14;
     self.clipsToBounds = YES;
-    CGFloat w = 300, h = 320;
+    CGFloat w = 300, h = 420;
     self.frame = CGRectMake(0, 0, w, h);
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(12, 8, w-24, 26)];
     title.text = @"淘宝比价助手 TaoPriceRadar";
@@ -293,12 +360,71 @@ static NSString *PRDeepFindItemId(id obj, NSMutableSet *visited, int depth) {
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [t deselectRowAtIndexPath:ip animated:YES];
     switch (ip.row) {
-        case 0: [self actionRecord]; break;
-        case 1: [self actionHistory]; break;
-        case 2: [self actionBestPrice]; break;
-        case 3: [self actionManual]; break;
-        case 4: [self actionDiagnostics]; break;
+        case 0: [self actionCoupon]; break;
+        case 1: [self actionRecord]; break;
+        case 2: [self actionHistory]; break;
+        case 3: [self actionBestPrice]; break;
+        case 4: [self actionManual]; break;
+        case 5: [self actionManualURL]; break;
+        case 6: [self actionDiagnostics]; break;
     }
+}
+// 一键查券：自动问第三方免密钥接口，拿券 + 券后价 + 领券链接
+- (void)actionCoupon {
+    NSString *url = PRCapturedProductURL;
+    if (!url) {
+        [self alert:@"查券需要商品链接" msg:@"没抓到商品链接。请点「手动设置商品链接」，把商品分享口令或 m.tb.cn 短链贴进来，之后就能全自动查券了。"];
+        return;
+    }
+    __weak typeof(self) weak = self;
+    [self alert:@"查券中" msg:@"正在查询优惠券和券后价…"];
+    PRQueryCoupon(url, ^(NSDictionary *info, NSString *message) {
+        if (!info) { [weak alert:@"查券失败" msg:message ?: @"接口返回异常"]; return; }
+        BOOL has = [[info objectForKey:@"has_coupon"] boolValue];
+        if (!has) {
+            [weak alert:@"没有找到券" msg:message ?: @"这个商品暂时没券，可以换个商品试试。"];
+            return;
+        }
+        NSString *amount = [info objectForKey:@"coupon_amount"] ?: @"";
+        NSString *cond = [info objectForKey:@"coupon_condition"] ?: @"";
+        NSString *finalP = [info objectForKey:@"final_price"] ?: @"";
+        NSString *title = [info objectForKey:@"title"] ?: @"";
+        NSString *detail = [NSString stringWithFormat:@"%@\n券:%@元 (%@)\n券后价:¥%@", title, amount, cond, finalP];
+        // 把券后价自动记到自己的云端（历史最低用）
+        double fp = [finalP doubleValue];
+        if (PRIsValidItemId(_sku) && fp > 0) { PRUploadPrice(_sku, fp); PRSaveLocalPrice(_sku, fp); }
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"查到券了" message:detail preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"一键领券下单" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            NSString *purl = [info objectForKey:@"promotion_url"];
+            NSString *copyText = [info objectForKey:@"copy_text"];
+            if (purl && purl.length) {
+                NSURL *u = [NSURL URLWithString:purl];
+                if (u && [[UIApplication sharedApplication] canOpenURL:u])
+                    [[UIApplication sharedApplication] openURL:u];
+            } else if (copyText && copyText.length) {
+                [UIPasteboard generalPasteboard].string = copyText;
+                [weak alert:@"口令已复制" msg:@"打开淘宝即可自动弹出领券页面。"];
+            }
+        }]];
+        [ac addAction:[UIAlertAction actionWithTitle:@"复制口令" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            NSString *copyText = [info objectForKey:@"copy_text"];
+            [UIPasteboard generalPasteboard].string = copyText.length ? copyText : ([[info objectForKey:@"promotion_url"] description]);
+            [weak alert:@"已复制" msg:@"口令/链接已复制，打开淘宝领券。"];
+        }]];
+        [ac addAction:[UIAlertAction actionWithTitle:@"稍后" style:UIAlertActionStyleCancel handler:nil]];
+        UIViewController *top = [weak topVC];
+        if (top) [top presentViewController:ac animated:YES completion:nil];
+    });
+}
+- (void)actionManualURL {
+    __weak typeof(self) weak = self;
+    [self prompt:@"商品链接 / 口令" placeholder:@"粘贴 m.tb.cn 短链或淘口令" def:PRCapturedProductURL ?: @"" handler:^(NSString *u) {
+        NSString *clean = [u stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (clean.length < 6) { [weak alert:@"链接太短" msg:@"请粘贴完整的商品链接或口令。"]; return; }
+        PRCapturedProductURL = clean;
+        PRLog([NSString stringWithFormat:@"手动设置商品链接 len=%lu", (unsigned long)clean.length]);
+        [weak alert:@"已保存" msg:@"商品链接已设置，现在点「一键查券」就能查了。"];
+    }];
 }
 - (void)actionRecord {
     if (!PRIsValidItemId(_sku)) { [self alert:@"商品ID未识别" msg:@"请点「手动设置 商品ID / 价格」填入后再记录。"]; return; }
@@ -476,6 +602,19 @@ static void PRParseItemIdFromURL(NSURL *url, NSString *source) {
     NSString *s = url.absoluteString;
     NSString *found = PRExtractItemId(s);
     if (found) PRSetItemId(found, source);
+    // 保存真实商品链接（查券接口要吃真实链接/口令，不吃纯ID）。排除 mtop/api 接口
+    BOOL isProduct = ([s rangeOfString:@"item.taobao.com"].location != NSNotFound) ||
+                     ([s rangeOfString:@"item.htm"].location != NSNotFound) ||
+                     ([s rangeOfString:@"detail.tmall.com"].location != NSNotFound) ||
+                     ([s rangeOfString:@"m.tb.cn"].location != NSNotFound) ||
+                     ([s rangeOfString:@"tb.cn"].location != NSNotFound);
+    BOOL isAPI = ([s rangeOfString:@"mtop"].location != NSNotFound) ||
+                 ([s rangeOfString:@"/api/"].location != NSNotFound) ||
+                 ([s rangeOfString:@"h5api"].location != NSNotFound);
+    if (isProduct && !isAPI && found && s.length < 500) {
+        PRCapturedProductURL = s;
+        PRLog([NSString stringWithFormat:@"捕获商品链接 来源=%@ url=%@", source, [s substringToIndex:MIN((NSUInteger)120, s.length)]]);
+    }
 }
 static BOOL (*orig_openURL_opts)(id, SEL, NSURL *, NSDictionary *, id) = NULL;
 static BOOL PR_openURL_opts(id self, SEL _cmd, NSURL *url, NSDictionary *opts, id completion) {
