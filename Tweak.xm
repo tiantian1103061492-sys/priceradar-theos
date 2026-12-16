@@ -284,6 +284,9 @@ static NSString *PRDeepFindItemId(id obj, NSMutableSet *visited, int depth) {
 }
 
 #pragma mark - 面板
+// 前向声明（这两个函数定义在文件后半段，面板代码先用到）
+static BOOL PRIsRealShareLink(NSString *s);
+static NSString *PRReadClipboardTaobao(void);
 @interface PRPanelView : UIView <UITableViewDataSource, UITableViewDelegate>
 - (instancetype)initWithItemId:(NSString *)sid price:(double)price host:(UIViewController *)host;
 @end
