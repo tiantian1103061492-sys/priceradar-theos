@@ -396,6 +396,10 @@ static void (*orig_viewDidAppear)(id, SEL, BOOL) = NULL;
 
 static void PR_viewDidAppear(id self, SEL _cmd, BOOL animated) {
     if (orig_viewDidAppear) orig_viewDidAppear(self, _cmd, animated);
+    // viewDidAppear: 可能继承自 UIViewController，被全局替换；
+    // 必须限定只在商品详情页实例上加按钮，否则全 App 每个页面都会出现悬浮按钮
+    Class productCls = objc_getClass("WareInfoViewController");
+    if (!productCls || ![self isKindOfClass:productCls]) return;
     UIViewController *vc = (UIViewController *)self;
     @try {
         PRCurrentProductVC = vc;
