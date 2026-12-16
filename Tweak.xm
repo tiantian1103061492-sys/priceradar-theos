@@ -1,5 +1,5 @@
 /*
- * PriceRadarTweak v5 —— 京东商品页悬浮面板（自包含，不依赖 substrate）
+ * PriceRadarTweak v6 —— 京东商品页悬浮面板（自包含，不依赖 substrate）
  *
  * v5 基于真机 syslog 证据修复（2026-12-16 抓包）：
  *  证据1: SKU 在 openApp.jdMobile://virtual?params=...%22skuId%22%3A%22100410832508%22 (跳转 scheme)
@@ -25,7 +25,17 @@
 static NSString *const PRCloudEndpoint = @"https://price-radar-jd.app.workbuddy.host";
 static NSString *const PRCloudKey = @"wbpk_UB4Epa73fn65JbLDcgIzFN_qLR4j6ox0KWh26BS8YkTWaLYVSc26KAj";
 static NSString *const PRLocalPrices = @"/var/mobile/Media/PriceRadar_prices.plist";
-static NSString *const PRVersion = @"v5";
+static NSString *const PRVersion = @"v6";
+static NSString *const PRCatB64 = @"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";
+static UIImage *PRCatImage(void) {
+    static UIImage *img = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSData *d = [[NSData alloc] initWithBase64EncodedString:PRCatB64 options:0];
+        img = [UIImage imageWithData:d];
+    });
+    return img;
+}
 static NSString *const PRAIModel = @"hy4flash-free";
 
 #pragma mark - 日志（内存环形缓冲，不写被沙盒禁止的目录）
@@ -591,7 +601,7 @@ static int PRReceiveCouponsInView(UIView *v, NSMutableSet *seen, int depth) {
 - (void)actionDiagnostics {
     NSString *log = @"";
     @synchronized (PRLogBuffer) { log = [PRLogBuffer componentsJoinedByString:@"\n"]; }
-    if (log.length > 1700) log = [log substringFromIndex:log.length - 1700];
+    if (log.length > 650) log = [log substringFromIndex:log.length - 650];
     NSString *info = [NSString stringWithFormat:@"版本:%@\n捕获SKU:%@\n手动SKU:%@\n面板SKU:%@\n价格:%.2f\n\n--- 日志 ---\n%@",
         PRVersion, PRCapturedSKU ?: @"无", PRManualSKU ?: @"无", self.sku ?: @"无", self.price, log.length?log:@"(无)"];
     [self alert:@"诊断信息" msg:info];
@@ -614,7 +624,25 @@ static int PRReceiveCouponsInView(UIView *v, NSMutableSet *seen, int depth) {
 
 @interface PRFloatButton : UIButton
 @end
+static BOOL PRFloatDidDrag = NO;
 @implementation PRFloatButton
+- (void)pr_drag:(UIPanGestureRecognizer *)g {
+    UIView *v = self.superview;
+    if (!v) return;
+    CGPoint t = [g translationInView:v];
+    CGPoint c = self.center;
+    c.x += t.x; c.y += t.y;
+    CGFloat half = self.bounds.size.width/2;
+    c.x = MAX(half+2, MIN(v.bounds.size.width-half-2, c.x));
+    c.y = MAX(half+60, MIN(v.bounds.size.height-half-70, c.y));
+    self.center = c;
+    [g setTranslation:CGPointZero inView:v];
+    if (g.state == UIGestureRecognizerStateChanged) PRFloatDidDrag = YES;
+    if (g.state == UIGestureRecognizerStateEnded) {
+        [[NSUserDefaults standardUserDefaults] setObject:NSStringFromCGPoint(c) forKey:@"PRFloatCenter"];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ PRFloatDidDrag = NO; });
+    }
+}
 @end
 
 static void PRShowPanel(UIViewController *vc) {
@@ -639,27 +667,36 @@ static void PR_viewDidAppear(id self, SEL _cmd, BOOL animated) {
     if (!productCls || ![self isKindOfClass:productCls]) return;
     UIViewController *vc = (UIViewController *)self;
     @try {
-        CGFloat size = 52;
-        CGFloat x = vc.view.bounds.size.width - size - 16;
-        CGFloat y = vc.view.bounds.size.height - size - 90;
+        CGFloat size = 44;
         PRFloatButton *btn = nil;
         for (UIView *v in vc.view.subviews)
             if ([v isKindOfClass:[PRFloatButton class]]) { btn = (PRFloatButton *)v; break; }
         if (!btn) {
             btn = [PRFloatButton buttonWithType:UIButtonTypeCustom];
             btn.layer.cornerRadius = size/2;
-            btn.backgroundColor = [UIColor colorWithRed:1.0 green:0.35 blue:0.15 alpha:0.92];
-            [btn setTitle:@"价" forState:UIControlStateNormal];
-            [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-            btn.titleLabel.font = [UIFont boldSystemFontOfSize:22];
-            btn.layer.shadowColor = [UIColor blackColor].CGColor; btn.layer.shadowOpacity = 0.4;
+            btn.clipsToBounds = YES;
+            btn.backgroundColor = [UIColor clearColor];
+            [btn setImage:PRCatImage() forState:UIControlStateNormal];
+            btn.imageView.contentMode = UIViewContentModeScaleAspectFill;
+            btn.layer.shadowColor = [UIColor blackColor].CGColor;
+            btn.layer.shadowOpacity = 0.5; btn.layer.shadowRadius = 4;
+            UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:btn action:@selector(pr_drag:)];
+            [btn addGestureRecognizer:pan];
             [vc.view addSubview:btn];
             [btn addTarget:vc action:@selector(pr_onFloatTap) forControlEvents:UIControlEventTouchUpInside];
         }
-        btn.frame = CGRectMake(x, y, size, size);
+        NSString *saved = [[NSUserDefaults standardUserDefaults] stringForKey:@"PRFloatCenter"];
+        CGPoint c = saved ? CGPointFromString(saved) : CGPointMake(vc.view.bounds.size.width - size/2 - 12, vc.view.bounds.size.height - size/2 - 80);
+        if (c.x < size/2 || c.x > vc.view.bounds.size.width - size/2) c.x = vc.view.bounds.size.width - size/2 - 12;
+        if (c.y < size/2+60 || c.y > vc.view.bounds.size.height - size/2 - 60) c.y = vc.view.bounds.size.height - size/2 - 80;
+        btn.bounds = CGRectMake(0, 0, size, size);
+        btn.center = c;
     } @catch (NSException *e) { PRLog(@"注入按钮异常"); }
 }
-static void PR_onFloatTap(id self, SEL _cmd) { PRShowPanel((UIViewController *)self); }
+static void PR_onFloatTap(id self, SEL _cmd) {
+    if (PRFloatDidDrag) { PRFloatDidDrag = NO; return; }
+    PRShowPanel((UIViewController *)self);
+}
 
 #pragma mark - Hook 网络/Scheme/WebView 捕获 SKU
 
@@ -719,7 +756,7 @@ static void PR_loadRequest(id self, SEL _cmd, NSURLRequest *req) {
 #pragma mark - 构造注入
 
 __attribute__((constructor)) static void PRInit(void) {
-    PRLog(@"PriceRadar v5 已加载");
+    PRLog(@"PriceRadar v6 已加载");
     Class vcClass = objc_getClass("WareInfoViewController");
     if (!vcClass) { PRLog(@"未找到 WareInfoViewController"); return; }
 
