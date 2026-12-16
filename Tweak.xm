@@ -1,18 +1,12 @@
 /*
- * PriceRadarTweak v3 —— 京东商品页悬浮面板（自包含，不依赖 substrate）
+ * PriceRadarTweak v4 —— 京东商品页悬浮面板（自包含，不依赖 substrate）
  *
- * 功能：
- *   1) 商品详情页右下角悬浮按钮，点击弹出功能面板
- *   2) 历史价格：本地记录 + 云数据库，画价格曲线，算 30/90/180 天最低
- *   3) 一键组合领券：调用商品页已有的自动领券方法
- *   4) 最优购买价：券叠加 + 满减的本地规则算法
- *
- * 架构：
- *   - hook 用 objc runtime method_setImplementation（零外部依赖）
- *   - 悬浮 UI 用 UIKit 手写
- *   - 云价格库：NSURLSession → 云数据库 REST（匿名，x-wb-webapp-access-key）
- *
- * 类名/selector 来源：砸壳 jd.ipa 的 ObjC 元数据解析，见 Analysis/jd_objc_map.txt
+ * v4 修复：
+ *   1) SKU：v3 只解析请求 URL，漏了京东 POST body(wareBusiness 的 skuId 在 HTTPBody) —— 修
+ *   2) SKU：排除时间戳误抓(1799394277006.255 之类)，标题显示 v4 便于确认版本
+ *   3) 领券：v3 没先打开券弹层就找 cell —— 改为先调真实自动领券方法+点领券按钮，再多次扫描
+ *   4) 历史价/最优价：增加价格范围校验，杜绝 DBL_MAX 长串乱码
+ *   5) 新增"导出诊断日志"，方便真机排查
  */
 
 #import <Foundation/Foundation.h>
@@ -27,6 +21,7 @@ static NSString *const PRCloudEndpoint = @"https://price-radar-jd.app.workbuddy.
 static NSString *const PRCloudKey = @"wbpk_UB4Epa73fn65JbLDcgIzFN_qLR4j6ox0KWh26BS8YkTWaLYVSc26KAj";
 static NSString *const PRDebugPath = @"/var/mobile/Media/PriceRadar_debug.txt";
 static NSString *const PRLocalPrices = @"/var/mobile/Media/PriceRadar_prices.plist";
+static NSString *const PRVersion = @"v4";
 
 #pragma mark - 日志
 
@@ -43,6 +38,47 @@ static void PRLog(NSString *msg) {
     } @catch (NSException *e) {}
     NSLog(@"[PriceRadar] %@", msg);
 }
+
+#pragma mark - SKU 工具
+
+// 京东 SKU：7-14 位纯数字；排除毫秒时间戳(16/17/18 开头的 13 位)
+static BOOL PRIsValidSKU(NSString *s) {
+    if (!s || s.length < 7 || s.length > 14) return NO;
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^\\d{7,14}$" options:0 error:nil];
+    if ([re numberOfMatchesInString:s options:0 range:NSMakeRange(0, s.length)] != 1) return NO;
+    if (s.length == 13 && [s hasPrefix:@"1"] && [s doubleValue] > 1000000000000.0) return NO;
+    if (s.length == 10 && [s hasPrefix:@"1"] && [s doubleValue] > 1500000000.0 && [s doubleValue] < 2000000000.0) return NO;
+    return YES;
+}
+
+// 从任意文本里提取 skuId（JSON body / query / item.jd.com 链接）
+static NSString *PRExtractSKUFromText(NSString *s) {
+    if (!s || s.length == 0) return nil;
+    NSString *dec = [s stringByRemovingPercentEncoding] ?: s;
+    NSArray *pats = @[
+        @"\"?skuId\"?\\s*[:=]\\s*\"?(\\d{7,14})\"?",
+        @"\"?skuIds\"?\\s*[:=]\\s*\"?(\\d{7,14})",
+        @"\"?wareId\"?\\s*[:=]\\s*\"?(\\d{7,14})\"?",
+        @"item\\.(?:m\\.)?jd\\.com/(?:product/)?(\\d{7,14})",
+        @"wareId=(\\d{7,14})",
+    ];
+    for (NSString *p in pats) {
+        NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:p options:0 error:nil];
+        NSArray *ms = [re matchesInString:dec options:0 range:NSMakeRange(0, dec.length)];
+        for (NSTextCheckingResult *m in ms) {
+            if ([m numberOfRanges] >= 2) {
+                NSString *cand = [dec substringWithRange:[m rangeAtIndex:1]];
+                if (PRIsValidSKU(cand)) return cand;
+            }
+        }
+    }
+    return nil;
+}
+
+static NSString *PRCapturedSKU = nil;
+static NSString *PRManualSKU = nil;
+static NSDate *PRManualSKUDate = nil;
+static double PRManualPrice = 0;
 
 #pragma mark - 云端价格 API
 
@@ -108,7 +144,6 @@ static void PRSaveLocalPrice(NSString *sku, double price) {
 
 #pragma mark - 运行时反射：从商品页 VC 提取 SKU / 价格
 
-// 递归遍历 view 找 UILabel 文本中的价格数字（取合理的最大价格）
 static double PRScanPriceRec(UIView *v, NSMutableSet *seen) {
     if (!v || [seen containsObject:v]) return 0;
     [seen addObject:v];
@@ -120,7 +155,7 @@ static double PRScanPriceRec(UIView *v, NSMutableSet *seen) {
         for (NSTextCheckingResult *m in matches) {
             NSString *num = [t substringWithRange:[m rangeAtIndex:1]];
             double val = [num doubleValue];
-            if (val > best) best = val;
+            if (val > best && val < 1000000.0) best = val;
         }
     }
     for (UIView *sub in v.subviews) {
@@ -129,42 +164,60 @@ static double PRScanPriceRec(UIView *v, NSMutableSet *seen) {
     }
     return best;
 }
-static double PRScanPriceFromView(UIView *v) {
-    return PRScanPriceRec(v, [NSMutableSet set]);
-}
+static double PRScanPriceFromView(UIView *v) { return PRScanPriceRec(v, [NSMutableSet set]); }
 
-// 网络层捕获的真实 SKU（从 api.m.jd.com 请求 body 解析 skuId 得到）
-static NSString *PRCapturedSKU = nil;
-
-// 严格判断是否为京东 SKU：纯数字、8-15 位、不含小数点（排除时间戳等误抓）
-static BOOL PRIsValidSKU(NSString *s) {
-    if (!s || s.length < 8 || s.length > 15) return NO;
-    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^\\d{8,15}$" options:0 error:nil];
-    return [re numberOfMatchesInString:s options:0 range:NSMakeRange(0, s.length)] == 1;
-}
-
-// 从 VC 的 ivar 反射找 SKU（严格纯数字兜底，网络捕获优先）
-static NSString *PRFindSKU(id vc) {
-    if (PRIsValidSKU(PRCapturedSKU)) return PRCapturedSKU;
-    NSString *found = nil;
-    unsigned int n = 0;
-    Ivar *ivars = class_copyIvarList([vc class], &n);
-    for (unsigned int i = 0; i < n && !found; i++) {
-        const char *cname = ivar_getName(ivars[i]);
-        NSString *name = [NSString stringWithUTF8String:cname ?: ""];
-        if ([name rangeOfString:@"sku" options:NSCaseInsensitiveSearch].location == NSNotFound &&
-            [name rangeOfString:@"ware" options:NSCaseInsensitiveSearch].location == NSNotFound &&
-            [name rangeOfString:@"goodId" options:NSCaseInsensitiveSearch].location == NSNotFound) continue;
-        @try {
-            id val = [vc valueForKey:name];
-            NSString *cand = nil;
-            if ([val isKindOfClass:[NSString class]]) cand = (NSString *)val;
-            else if ([val isKindOfClass:[NSNumber class]]) cand = [val stringValue];
-            if (PRIsValidSKU(cand)) found = cand;
-        } @catch (NSException *e) {}
+static NSString *PRScanSKUFromView(UIView *v, NSMutableSet *seen) {
+    if (!v || [seen containsObject:v]) return nil;
+    [seen addObject:v];
+    if ([v isKindOfClass:[UILabel class]]) {
+        NSString *t = ((UILabel *)v).text ?: @"";
+        NSString *s = PRExtractSKUFromText(t);
+        if (s) return s;
     }
-    if (ivars) free(ivars);
-    return found;
+    for (UIView *sub in v.subviews) {
+        NSString *s = PRScanSKUFromView(sub, seen);
+        if (s) return s;
+    }
+    return nil;
+}
+
+static NSString *PRFindSKUFromIVars(id vc) {
+    Class c = [vc class];
+    while (c && c != [UIViewController class] && c != [NSObject class]) {
+        unsigned int n = 0;
+        Ivar *ivars = class_copyIvarList(c, &n);
+        NSString *found = nil;
+        for (unsigned int i = 0; i < n && !found; i++) {
+            const char *cn = ivar_getName(ivars[i]);
+            NSString *name = [NSString stringWithUTF8String:cn ?: ""];
+            if ([name rangeOfString:@"sku" options:NSCaseInsensitiveSearch].location == NSNotFound &&
+                [name rangeOfString:@"ware" options:NSCaseInsensitiveSearch].location == NSNotFound &&
+                [name rangeOfString:@"goodId" options:NSCaseInsensitiveSearch].location == NSNotFound &&
+                [name rangeOfString:@"productId" options:NSCaseInsensitiveSearch].location == NSNotFound) continue;
+            @try {
+                id val = [vc valueForKey:name];
+                NSString *cand = nil;
+                if ([val isKindOfClass:[NSString class]]) cand = (NSString *)val;
+                else if ([val isKindOfClass:[NSNumber class]]) cand = [val stringValue];
+                if (PRIsValidSKU(cand)) found = cand;
+            } @catch (NSException *e) {}
+        }
+        if (ivars) free(ivars);
+        if (found) return found;
+        c = class_getSuperclass(c);
+    }
+    return nil;
+}
+
+static NSString *PRFindSKU(id vc, UIView *view) {
+    if (PRManualSKU && PRManualSKUDate && [[NSDate date] timeIntervalSinceDate:PRManualSKUDate] < 300 && PRIsValidSKU(PRManualSKU))
+        return PRManualSKU;
+    if (PRIsValidSKU(PRCapturedSKU)) return PRCapturedSKU;
+    NSString *s = PRFindSKUFromIVars(vc);
+    if (s) { PRLog([NSString stringWithFormat:@"SKU来自ivar=%@", s]); return s; }
+    s = PRScanSKUFromView(view, [NSMutableSet set]);
+    if (s) { PRLog([NSString stringWithFormat:@"SKU来自view=%@", s]); return s; }
+    return nil;
 }
 
 #pragma mark - 悬浮面板视图
@@ -186,13 +239,13 @@ static NSString *PRFindSKU(id vc) {
     self = [super initWithFrame:CGRectZero];
     if (self) {
         _sku = sku; _price = price; _hostVC = host;
-        _items = @[@"记录当前价到云端", @"查看历史价曲线", @"一键组合领券", @"算最优到手价", @"手动设置 SKU / 价格"];
+        _items = @[@"记录当前价到云端", @"查看历史价曲线", @"一键组合领券", @"算最优到手价", @"手动设置 SKU / 价格", @"导出诊断日志"];
         self.backgroundColor = [UIColor colorWithWhite:0.12 alpha:0.97];
         self.layer.cornerRadius = 16;
         self.clipsToBounds = YES;
 
         _title = [[UILabel alloc] init];
-        _title.text = @"价格雷达 PriceRadar";
+        _title.text = [NSString stringWithFormat:@"价格雷达 PriceRadar %@", PRVersion];
         _title.textColor = [UIColor whiteColor];
         _title.font = [UIFont boldSystemFontOfSize:17];
         _title.translatesAutoresizingMaskIntoConstraints = NO;
@@ -217,7 +270,7 @@ static NSString *PRFindSKU(id vc) {
         _menu.dataSource = self; _menu.delegate = self;
         _menu.backgroundColor = [UIColor clearColor];
         _menu.separatorColor = [UIColor colorWithWhite:1 alpha:0.1];
-        _menu.rowHeight = 46;
+        _menu.rowHeight = 44;
         _menu.translatesAutoresizingMaskIntoConstraints = NO;
         [_menu registerClass:[UITableViewCell class] forCellReuseIdentifier:@"cell"];
         [self addSubview:_menu];
@@ -263,11 +316,12 @@ static NSString *PRFindSKU(id vc) {
         case 2: [self actionCoupons]; break;
         case 3: [self actionBestPrice]; break;
         case 4: [self actionManual]; break;
+        case 5: [self actionDiagnostics]; break;
     }
 }
 
 - (void)actionRecord {
-    if (!_sku || self.price <= 0) {
+    if (!PRIsValidSKU(_sku) || self.price <= 0 || self.price >= 1000000) {
         [self alert:@"无法记录" msg:@"没识别到 SKU 或价格，请先手动设置"];
         return;
     }
@@ -290,15 +344,17 @@ static NSString *PRFindSKU(id vc) {
         NSDate *now = [NSDate date];
         for (NSDictionary *row in points) {
             double p = [[row objectForKey:@"price"] doubleValue];
+            if (p <= 0 || p >= 1000000) continue;
             [prices addObject:@(p)];
             if (p < minAll) minAll = p;
             NSString *ds = [row objectForKey:@"created_at"];
             NSDate *d = [self parseDate:ds];
             if (d && [now timeIntervalSinceDate:d] <= 30*86400 && p < min30) min30 = p;
         }
+        if (prices.count == 0) { [weak alert:@"数据异常" msg:@"云端价格数据异常，请重新记录"]; return; }
         double avg = [[prices valueForKeyPath:@"@avg.self"] doubleValue];
         NSString *msg = [NSString stringWithFormat:@"共 %lu 条记录\n最低价:¥%.2f\n30天最低:¥%.2f\n平均价:¥%.2f\n当前价:¥%.2f",
-            (unsigned long)points.count, minAll, min30==DBL_MAX?0:min30, avg, self.price];
+            (unsigned long)prices.count, minAll, min30==DBL_MAX?0:min30, avg, self.price];
         [weak alert:@"历史价格" msg:msg];
     });
 }
@@ -312,24 +368,46 @@ static NSString *PRFindSKU(id vc) {
     return d;
 }
 
-// 递归遍历 view 层级，找到券 cell 并调用真实领券方法 _receiveCoupon
-static int PRReceiveCouponsInView(UIView *v, NSMutableSet *seen, int depth) {
+#pragma mark 领券
+
+static int PRTapCouponButtons(UIView *v, NSMutableSet *seen, int depth) {
     if (!v || depth > 12 || [seen containsObject:v]) return 0;
     [seen addObject:v];
     int count = 0;
-    // 匹配券 cell 类名（SCSProductCouponContentCell / FSSProductCouponContentCell 等）
+    if ([v isKindOfClass:[UIButton class]]) {
+        UIButton *b = (UIButton *)v;
+        NSString *t = [b titleForState:UIControlStateNormal] ?: @"";
+        if ([t rangeOfString:@"领券"].location != NSNotFound ||
+            [t rangeOfString:@"领取"].location != NSNotFound ||
+            [t rangeOfString:@"优惠券"].location != NSNotFound) {
+            @try { [b sendActionsForControlEvents:UIControlEventTouchUpInside]; count++; PRLog([NSString stringWithFormat:@"点击领券按钮:%@", t]); } @catch (NSException *e) {}
+        }
+    }
+    for (UIView *sub in v.subviews) count += PRTapCouponButtons(sub, seen, depth+1);
+    return count;
+}
+
+static int PRReceiveCouponsInView(UIView *v, NSMutableSet *seen, int depth) {
+    if (!v || depth > 14 || [seen containsObject:v]) return 0;
+    [seen addObject:v];
+    int count = 0;
     NSString *cls = NSStringFromClass([v class]);
-    if ([cls rangeOfString:@"CouponContentCell"].location != NSNotFound) {
-        SEL recv = @selector(_receiveCoupon);
-        if ([v respondsToSelector:recv]) {
-            @try {
+    if ([cls rangeOfString:@"CouponContentCell"].location != NSNotFound ||
+        [cls rangeOfString:@"CouponCell"].location != NSNotFound) {
+        NSArray *sels = @[@"_receiveCoupon", @"receiveCoupon"];
+        for (NSString *sn in sels) {
+            SEL sel = NSSelectorFromString(sn);
+            if ([v respondsToSelector:sel]) {
+                @try {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-                [v performSelector:recv];
+                    [v performSelector:sel];
 #pragma clang diagnostic pop
-                count++;
-                PRLog([NSString stringWithFormat:@"领券 cell: %@", cls]);
-            } @catch (NSException *e) {}
+                    count++;
+                    PRLog([NSString stringWithFormat:@"领券 cell:%@ via %@", cls, sn]);
+                    break;
+                } @catch (NSException *e) {}
+            }
         }
     }
     for (UIView *sub in v.subviews) count += PRReceiveCouponsInView(sub, seen, depth+1);
@@ -338,53 +416,84 @@ static int PRReceiveCouponsInView(UIView *v, NSMutableSet *seen, int depth) {
 
 - (void)actionCoupons {
     id vc = self.hostVC;
-    @try {
+    __weak typeof(self) weak = self;
+    int triggered = 0;
+
+    // 1) 调京东商品页"自动领券"的真实业务方法（最可靠）
+    NSArray *autoSels = @[@"handleAutoGetCouponBusiness", @"pd_dwAutoReceiveCoupon", @"tryInvokeAutoReceiveCouponViaDongWorker"];
+    for (NSString *sn in autoSels) {
+        SEL sel = NSSelectorFromString(sn);
+        if ([vc respondsToSelector:sel]) {
+            @try {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-        // 1) 尝试弹出券列表弹层（无参方法，安全）
-        if ([vc respondsToSelector:@selector(showQuanYiPopViewAgain)]) {
-            [vc performSelector:@selector(showQuanYiPopViewAgain)];
-        }
-        // 2) 延迟 0.6s 等弹层出现后，遍历视图层级点所有券 cell 的 _receiveCoupon
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            int n = 0;
-            UIWindow *win = self.hostVC.view.window;
-            if (win) n = PRReceiveCouponsInView(win, [NSMutableSet set], 0);
-            PRLog([NSString stringWithFormat:@"遍历领券 cell 数=%d", n]);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                NSString *msg = n > 0
-                    ? [NSString stringWithFormat:@"已自动点击 %d 张券，请看京东的领券结果提示", n]
-                    : @"当前页面没找到可领的券 cell。\n请先手动打开商品页的「领券」弹层，再点一次这个按钮。";
-                [self alert:@"一键组合领券" msg:msg];
-            });
-        });
-        // 3) 同时触发商品页自带的自动领券逻辑
-        if ([vc respondsToSelector:@selector(handleAutoGetCouponBusiness)]) {
-            [vc performSelector:@selector(handleAutoGetCouponBusiness)];
-        }
+                [vc performSelector:sel];
 #pragma clang diagnostic pop
-    } @catch (NSException *e) { PRLog(@"领券调用异常"); }
+                triggered++;
+                PRLog([NSString stringWithFormat:@"触发自动领券方法:%@", sn]);
+            } @catch (NSException *e) { PRLog([NSString stringWithFormat:@"调用%@异常:%@", sn, e.reason]); }
+        }
+    }
+
+    // 2) 尝试弹出券弹层
+    NSArray *popSels = @[@"showQuanYiPopViewAgain", @"showDiscountPopView:"];
+    for (NSString *sn in popSels) {
+        SEL sel = NSSelectorFromString(sn);
+        if ([vc respondsToSelector:sel]) {
+            @try {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+                if ([sn hasSuffix:@":"]) [vc performSelector:sel withObject:nil];
+                else [vc performSelector:sel];
+#pragma clang diagnostic pop
+                PRLog([NSString stringWithFormat:@"调用弹层方法:%@", sn]);
+            } @catch (NSException *e) {}
+        }
+    }
+
+    // 3) 点击页面上的"领券/优惠券"按钮
+    UIWindow *win = self.hostVC.view.window ?: [UIApplication sharedApplication].keyWindow;
+    if (win) triggered += PRTapCouponButtons(win, [NSMutableSet set], 0);
+
+    // 4) 多次延迟扫描券 cell（弹层动画需要时间）
+    __block int cellCount = 0;
+    __block void (^scan)(int) = nil;
+    scan = ^(int round) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(round * 0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            UIWindow *w = weak.hostVC.view.window ?: [UIApplication sharedApplication].keyWindow;
+            if (w) {
+                int n = PRReceiveCouponsInView(w, [NSMutableSet set], 0);
+                cellCount += n;
+                PRLog([NSString stringWithFormat:@"第%d轮扫描券cell=%d", round, n]);
+                if (n > 0) PRTapCouponButtons(w, [NSMutableSet set], 0);
+            }
+            if (round < 3) scan(round + 1);
+            else {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [weak alert:@"一键组合领券"
+                        msg:[NSString stringWithFormat:@"已触发 %d 个领券动作、自动点击 %d 张券。\n请查看京东页面的领券结果提示。\n\n若仍无券，请先手动点开商品页的「领券」弹层再试。", triggered, cellCount]];
+                });
+            }
+        });
+    };
+    scan(1);
 }
 
 - (void)actionBestPrice {
-    // 规则算法：历史最低 vs 当前价，给购买建议
     if (!_sku) { [self alert:@"无法计算" msg:@"没识别到 SKU"]; return; }
     __weak typeof(self) weak = self;
     PRFetchHistory(_sku, ^(NSArray<NSDictionary *> *points) {
-        // 数据不足时直接返回，避免把 DBL_MAX(1.79e308) 用 %.2f 打印成一长串乱码
-        if (points.count < 2) {
-            [weak alert:@"最优购买建议" msg:[NSString stringWithFormat:@"当前 ¥%.2f\n\n历史价格数据不足（仅 %lu 条记录）。\n请先多点几次「记录当前价」，攒够数据后才能算最优价。", self.price, (unsigned long)points.count]];
+        NSMutableArray *valid = [NSMutableArray array];
+        for (NSDictionary *row in points) {
+            double p = [[row objectForKey:@"price"] doubleValue];
+            if (p > 0 && p < 1000000) [valid addObject:@(p)];
+        }
+        if (valid.count < 2) {
+            [weak alert:@"最优购买建议" msg:[NSString stringWithFormat:@"当前 ¥%.2f\n\n历史价格数据不足（仅 %lu 条有效记录）。\n请先多点几次「记录当前价」，攒够数据后才能算最优价。", self.price, (unsigned long)valid.count]];
             return;
         }
         double minAll = DBL_MAX;
-        for (NSDictionary *row in points) {
-            double p = [[row objectForKey:@"price"] doubleValue];
-            if (p > 0 && p < minAll) minAll = p;
-        }
-        if (minAll == DBL_MAX) {
-            [weak alert:@"最优购买建议" msg:@"云端数据异常，请重新记录价格"];
-            return;
-        }
+        for (NSNumber *n in valid) { double p = [n doubleValue]; if (p < minAll) minAll = p; }
         NSString *verdict;
         if (self.price <= minAll * 1.02) verdict = @"✅ 接近历史最低，适合入手";
         else if (self.price <= minAll * 1.10) verdict = @"⚠️ 略高于最低价，可再等等";
@@ -397,16 +506,33 @@ static int PRReceiveCouponsInView(UIView *v, NSMutableSet *seen, int depth) {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"手动设置"
         message:@"输入商品 SKU 和当前价格（sku 是 item.jd.com/ 后面的数字）"
         preferredStyle:UIAlertControllerStyleAlert];
-    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.placeholder = @"SKU"; tf.text = self.sku ?: @""; }];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.placeholder = @"SKU"; tf.text = self.sku ?: @""; tf.keyboardType = UIKeyboardTypeNumberPad; }];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.placeholder = @"价格"; tf.keyboardType = UIKeyboardTypeDecimalPad; tf.text = self.price>0?[NSString stringWithFormat:@"%.2f",self.price]:@""; }];
     __weak typeof(self) weak = self;
     [ac addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        weak.sku = ac.textFields[0].text;
-        weak.price = [ac.textFields[1].text doubleValue];
+        NSString *sku = ac.textFields[0].text ?: @"";
+        double pr = [ac.textFields[1].text doubleValue];
+        if (!PRIsValidSKU(sku)) {
+            [weak alert:@"SKU 无效" msg:@"SKU 必须是 7-14 位纯数字（item.jd.com/ 后面的那串）"];
+            return;
+        }
+        weak.sku = sku;
+        weak.price = pr;
+        PRManualSKU = sku;
+        PRManualSKUDate = [NSDate date];
+        PRManualPrice = pr;
         [weak refreshInfo];
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self.hostVC presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)actionDiagnostics {
+    NSString *log = [NSString stringWithContentsOfFile:PRDebugPath encoding:NSUTF8StringEncoding error:nil] ?: @"（暂无日志）";
+    if (log.length > 1800) log = [log substringFromIndex:log.length - 1800];
+    NSString *info = [NSString stringWithFormat:@"版本:%@\n捕获SKU:%@\n手动SKU:%@\n当前面板SKU:%@\n当前价:%.2f\n\n--- 最近日志 ---\n%@",
+        PRVersion, PRCapturedSKU ?: @"无", PRManualSKU ?: @"无", self.sku ?: @"无", self.price, log];
+    [self alert:@"诊断信息" msg:info];
 }
 
 - (void)alert:(NSString *)title msg:(NSString *)msg {
@@ -430,31 +556,26 @@ static void PRShowPanel(UIViewController *vc) {
     for (UIView *v in vc.view.subviews) {
         if ([v isKindOfClass:[PRPanelView class]]) { [v removeFromSuperview]; return; }
     }
-    NSString *sku = PRFindSKU(vc);
+    NSString *sku = PRFindSKU(vc, vc.view);
     double price = PRScanPriceFromView(vc.view);
+    if (price <= 0 && PRManualSKUDate && [[NSDate date] timeIntervalSinceDate:PRManualSKUDate] < 300) price = PRManualPrice;
     PRPanelView *panel = [[PRPanelView alloc] initWithSKU:sku price:price host:vc];
     CGFloat w = MIN(360, vc.view.bounds.size.width - 32);
-    panel.frame = CGRectMake((vc.view.bounds.size.width - w)/2, 100, w, 330);
+    panel.frame = CGRectMake((vc.view.bounds.size.width - w)/2, 100, w, 380);
     [vc.view addSubview:panel];
     PRLog([NSString stringWithFormat:@"面板打开 sku=%@ price=%.2f", sku, price]);
 }
 
 #pragma mark - Hook：商品详情页 viewDidAppear 注入悬浮按钮
 
-static UIViewController *PRCurrentProductVC = nil;
-
 static void (*orig_viewDidAppear)(id, SEL, BOOL) = NULL;
 
 static void PR_viewDidAppear(id self, SEL _cmd, BOOL animated) {
     if (orig_viewDidAppear) orig_viewDidAppear(self, _cmd, animated);
-    // viewDidAppear: 可能继承自 UIViewController，被全局替换；
-    // 必须限定只在商品详情页实例上加按钮，否则全 App 每个页面都会出现悬浮按钮
     Class productCls = objc_getClass("WareInfoViewController");
     if (!productCls || ![self isKindOfClass:productCls]) return;
     UIViewController *vc = (UIViewController *)self;
     @try {
-        PRCurrentProductVC = vc;
-        // 右下角悬浮按钮
         CGFloat size = 52;
         CGFloat x = vc.view.bounds.size.width - size - 16;
         CGFloat y = vc.view.bounds.size.height - size - 90;
@@ -464,7 +585,6 @@ static void PR_viewDidAppear(id self, SEL _cmd, BOOL animated) {
         }
         if (!btn) {
             btn = [PRFloatButton buttonWithType:UIButtonTypeCustom];
-            btn.frame = CGRectMake(x, y, size, size);
             btn.layer.cornerRadius = size/2;
             btn.backgroundColor = [UIColor colorWithRed:1.0 green:0.35 blue:0.15 alpha:0.92];
             [btn setTitle:@"价" forState:UIControlStateNormal];
@@ -474,58 +594,52 @@ static void PR_viewDidAppear(id self, SEL _cmd, BOOL animated) {
             btn.layer.shadowOpacity = 0.4;
             [vc.view addSubview:btn];
             [btn addTarget:vc action:@selector(pr_onFloatTap) forControlEvents:UIControlEventTouchUpInside];
-        } else {
-            btn.frame = CGRectMake(x, y, size, size);
         }
+        btn.frame = CGRectMake(x, y, size, size);
     } @catch (NSException *e) { PRLog(@"注入按钮异常"); }
 }
 
-// 给 VC 动态加一个点击处理方法
-static void PR_onFloatTap(id self, SEL _cmd) {
-    PRShowPanel((UIViewController *)self);
-}
+static void PR_onFloatTap(id self, SEL _cmd) { PRShowPanel((UIViewController *)self); }
 
-#pragma mark - 网络层只读 hook：捕获商品请求里的 skuId
+#pragma mark - 网络层只读 hook：捕获商品请求里的 skuId（URL + HTTPBody）
 
-// 从 URL 字符串中解析 skuId（兼容 body JSON 与直接 query）
-static void PRParseSKUFromURL(NSURL *url) {
-    if (!url || PRIsValidSKU(PRCapturedSKU)) return;
-    NSString *s = url.absoluteString ?: @"";
-    // 先 URL 解码整串（body 常被 percent-encode）
-    NSString *dec = [s stringByRemovingPercentEncoding] ?: s;
-    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"\"?skuId\"?\\s*[:=]\\s*\"?(\\d{8,15})\"?" options:0 error:nil];
-    NSArray *matches = [re matchesInString:dec options:0 range:NSMakeRange(0, dec.length)];
-    for (NSTextCheckingResult *m in matches) {
-        if ([m numberOfRanges] >= 2) {
-            NSString *cand = [dec substringWithRange:[m rangeAtIndex:1]];
-            if (PRIsValidSKU(cand)) {
-                PRCapturedSKU = cand;
-                PRLog([NSString stringWithFormat:@"捕获真实SKU=%@", cand]);
-                return;
-            }
-        }
+static void PRParseSKUFromRequest(NSURLRequest *req) {
+    if (PRIsValidSKU(PRCapturedSKU)) return;
+    NSString *u = req.URL.absoluteString ?: @"";
+    NSString *s = PRExtractSKUFromText(u);
+    if (!s && req.HTTPBody) {
+        NSString *body = [[NSString alloc] initWithData:req.HTTPBody encoding:NSUTF8StringEncoding];
+        s = PRExtractSKUFromText(body);
+        if (s) PRLog(@"SKU来自POST body");
+    }
+    if (s && PRIsValidSKU(s) && ![s isEqualToString:PRCapturedSKU]) {
+        PRCapturedSKU = s;
+        PRLog([NSString stringWithFormat:@"捕获真实SKU=%@", s]);
     }
 }
 
-// block 版（AFNetworking/京东实际走的）：dataTaskWithRequest:completionHandler:
 typedef void (^PRNetCB)(NSData *, NSURLResponse *, NSError *);
 static NSURLSessionDataTask *(*orig_dataTaskCB)(id, SEL, NSURLRequest *, PRNetCB) = NULL;
 static NSURLSessionDataTask *PR_dataTaskCB(id self, SEL _cmd, NSURLRequest *req, PRNetCB cb) {
-    PRParseSKUFromURL(req.URL);
+    PRParseSKUFromRequest(req);
     return orig_dataTaskCB ? orig_dataTaskCB(self, _cmd, req, cb) : nil;
+}
+
+static NSURLSessionDataTask *(*orig_dataTask)(id, SEL, NSURLRequest *) = NULL;
+static NSURLSessionDataTask *PR_dataTask(id self, SEL _cmd, NSURLRequest *req) {
+    PRParseSKUFromRequest(req);
+    return orig_dataTask ? orig_dataTask(self, _cmd, req) : nil;
 }
 
 #pragma mark - 构造注入（ctor）
 
 __attribute__((constructor)) static void PRInit(void) {
-    PRLog(@"PriceRadar v3 已加载");
+    PRLog(@"PriceRadar v4 已加载");
     Class vcClass = objc_getClass("WareInfoViewController");
     if (!vcClass) { PRLog(@"未找到 WareInfoViewController，hook 不生效"); return; }
 
-    // 添加点击方法
     class_addMethod(vcClass, @selector(pr_onFloatTap), (IMP)PR_onFloatTap, "v@:");
 
-    // hook viewDidAppear:
     Method m = class_getInstanceMethod(vcClass, @selector(viewDidAppear:));
     if (m) {
         orig_viewDidAppear = (void (*)(id, SEL, BOOL))method_setImplementation(m, (IMP)PR_viewDidAppear);
@@ -534,14 +648,17 @@ __attribute__((constructor)) static void PRInit(void) {
         PRLog(@"未找到 viewDidAppear:");
     }
 
-    // hook NSURLSession dataTaskWithRequest:completionHandler: 捕获 skuId（只读，不改请求）
     Class sessCls = [NSURLSession class];
     Method net = class_getInstanceMethod(sessCls, @selector(dataTaskWithRequest:completionHandler:));
     if (net) {
         IMP prev = method_setImplementation(net, (IMP)PR_dataTaskCB);
         memcpy(&orig_dataTaskCB, &prev, sizeof(orig_dataTaskCB));
-        PRLog(@"hook NSURLSession 捕获SKU 成功");
-    } else {
-        PRLog(@"未找到 dataTaskWithRequest:completionHandler:");
+        PRLog(@"hook NSURLSession(带CB) 成功");
+    }
+    Method net2 = class_getInstanceMethod(sessCls, @selector(dataTaskWithRequest:));
+    if (net2) {
+        IMP prev2 = method_setImplementation(net2, (IMP)PR_dataTask);
+        memcpy(&orig_dataTask, &prev2, sizeof(orig_dataTask));
+        PRLog(@"hook NSURLSession(无CB) 成功");
     }
 }
