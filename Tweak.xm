@@ -17,7 +17,7 @@
 #pragma mark - 配置
 static NSString *const PRCloudEndpoint = @"https://price-radar-jd.app.workbuddy.host";
 static NSString *const PRCloudKey = @"wbpk_UB4Epa73fn65JbLDcgIzFN_qLR4j6ox0KWh26BS8YkTWaLYVSc26KAj";
-static NSString *const PRVersion = @"TB-v10";
+static NSString *const PRVersion = @"TB-v11";
 static NSString *const PRPlatform = @"taobao";
 // 免密钥公开查券接口（羊毛线报 qlnode），实测可按真实商品链接返回券/券后价/领券链接
 static NSString *const PRCouponEndpoint = @"https://api.qlnode.com/mcp/promotion";
@@ -98,6 +98,64 @@ static NSString *PRExtractItemId(NSString *s) {
     return nil;
 }
 
+// 按正则数组依次匹配，取第一个合法商品ID（不做纯数字兜底，避免误抓）
+static NSString *PRFindIdByPatterns(NSString *s, NSArray *pats) {
+    if (!s || !s.length) return nil;
+    for (NSString *p in pats) {
+        NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:p options:NSRegularExpressionCaseInsensitive error:nil];
+        NSTextCheckingResult *m = [re firstMatchInString:s options:0 range:NSMakeRange(0,s.length)];
+        if (m && m.numberOfRanges>=2) {
+            NSString *v = [s substringWithRange:[m rangeAtIndex:1]];
+            if (PRIsValidItemId(v)) return v;
+        }
+    }
+    return nil;
+}
+// 严格从淘宝/天猫 URL 里取主商品ID：只认 item 页的 id 参数、或 mtop/h5api 请求参数里的 itemId/itemNumId
+static NSString *PRItemIdFromURLStrict(NSURL *url) {
+    if (!url) return nil;
+    NSString *host = (url.host ?: @"").lowercaseString;
+    BOOL isTb = [host hasSuffix:@"taobao.com"] || [host hasSuffix:@"tmall.com"] || [host hasSuffix:@"tb.cn"];
+    if (!isTb) return nil;
+    NSString *raw = url.absoluteString ?: @"";
+    NSString *ls = raw.lowercaseString;
+    BOOL isItemPage = ([ls rangeOfString:@"item.htm"].location != NSNotFound) ||
+                      [host hasPrefix:@"item."] || [host hasPrefix:@"detail."] ||
+                      [host hasPrefix:@"h5.m.taobao"] || [host hasPrefix:@"m.tb.cn"];
+    if (isItemPage) {
+        NSString *v = PRFindIdByPatterns(raw, @[@"[?&]id=([0-9]{9,15})",
+                                                @"[?&]itemId=([0-9]{9,15})",
+                                                @"[?&]item_id=([0-9]{9,15})"]);
+        if (v) return v;
+    }
+    if ([host rangeOfString:@"h5api"].location != NSNotFound ||
+        [host rangeOfString:@"mtop"].location != NSNotFound ||
+        [host rangeOfString:@"wapa"].location != NSNotFound ||
+        [host rangeOfString:@"acs."].location != NSNotFound ||
+        [host rangeOfString:@"acs4"].location != NSNotFound) {
+        NSString *dec = [raw stringByRemovingPercentEncoding] ?: raw;
+        return PRFindIdByPatterns(dec, @[@"\"itemNumId\"\\s*:\\s*\"?([0-9]{9,15})",
+                                         @"\"itemId\"\\s*:\\s*\"?([0-9]{9,15})",
+                                         @"\"item_id\"\\s*:\\s*\"?([0-9]{9,15})",
+                                         @"\"auctionId\"\\s*:\\s*\"?([0-9]{9,15})",
+                                         @"\"itemIdStr\"\\s*:\\s*\"([0-9]{9,15})"]);
+    }
+    return nil;
+}
+// 来源可信度：详情接口响应/商品页链接(2) > POST body/WebView(1) > 普通网络请求(0)
+static int PRItemSourceRank(NSString *s) {
+    if (!s) return 0;
+    if ([s rangeOfString:@"详情接口"].location != NSNotFound ||
+        [s rangeOfString:@"商品页"].location != NSNotFound ||
+        [s rangeOfString:@"itemURL"].location != NSNotFound ||
+        [s rangeOfString:@"openURL"].location != NSNotFound ||
+        [s rangeOfString:@"页面ivar"].location != NSNotFound ||
+        [s rangeOfString:@"分享"].location != NSNotFound ||
+        [s rangeOfString:@"查券解析"].location != NSNotFound) return 2;
+    if ([s rangeOfString:@"POST body"].location != NSNotFound ||
+        [s rangeOfString:@"WebView"].location != NSNotFound) return 1;
+    return 0;
+}
 static NSString *PRCapturedItemId = nil;
 static NSString *PRCapturedProductURL = nil;   // 抓到的真实商品链接/口令（查券用）
 static NSString *PRItemSource = @"无";
@@ -111,8 +169,14 @@ static void PRAutoFetchPrice(NSString *itemId);
 static void PRUpdateCouponBar(NSString *sku);
 static void PRSetItemId(NSString *sid, NSString *source) {
     if (!PRIsValidItemId(sid)) return;
-    // 防串ID：已有更长(更可信)的ID时，不用更短的覆盖
-    if (PRIsValidItemId(PRCapturedItemId) && sid.length < PRCapturedItemId.length) return;
+    // 防串ID：低可信来源（普通网络请求 URL）不能覆盖高可信来源（详情接口/商品页链接）
+    if (PRIsValidItemId(PRCapturedItemId) && ![sid isEqualToString:PRCapturedItemId]) {
+        int oldR = PRItemSourceRank(PRItemSource), newR = PRItemSourceRank(source);
+        if (newR < oldR) {
+            PRLog([NSString stringWithFormat:@"忽略低可信ID=%@ 来源=%@ (当前=%@ 来源=%@)", sid, source ?: @"", PRCapturedItemId, PRItemSource]);
+            return;
+        }
+    }
     if (![sid isEqualToString:PRCapturedItemId]) {
         PRCapturedItemId = sid;
         PRItemSource = source ?: @"未知";
@@ -265,26 +329,24 @@ static void PRScanResponseForItemId(NSData *data, NSURL *url) {
     NSString *host = (url.host ?: @"").lowercaseString;
     if ([host rangeOfString:@"qlnode"].location != NSNotFound) return;
     if ([host rangeOfString:@"workbuddy"].location != NSNotFound) return;
-    BOOL detailApi = ([u rangeOfString:@"detail"].location != NSNotFound) ||
-                     ([u rangeOfString:@"item"].location != NSNotFound);
+    // 只认明确的商品详情接口，避免推荐流/埋点响应里的别的 itemId 串进来
+    BOOL detailApi = ([u rangeOfString:@"detail.getdetail"].location != NSNotFound) ||
+                     ([u rangeOfString:@"pcdetail"].location != NSNotFound) ||
+                     ([u rangeOfString:@"item.get"].location != NSNotFound) ||
+                     ([u rangeOfString:@"/detail"].location != NSNotFound && [u rangeOfString:@"item"].location != NSNotFound);
     if (!detailApi) return;
     NSString *body = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
     if (!body || body.length > 3000000) return;
-    NSArray *pats = @[@"\"itemId\"\\s*:\\s*\"?([0-9]{9,15})",
-                      @"\"item_id\"\\s*:\\s*\"?([0-9]{9,15})",
-                      @"\"auctionId\"\\s*:\\s*\"?([0-9]{9,15})",
-                      @"\"itemIdStr\"\\s*:\\s*\"([0-9]{9,15})"];
-    for (NSString *p in pats) {
-        NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:p options:0 error:nil];
-        NSTextCheckingResult *m = [re firstMatchInString:body options:0 range:NSMakeRange(0, body.length)];
-        if (m && m.numberOfRanges > 1) {
-            NSString *sid = [body substringWithRange:[m rangeAtIndex:1]];
-            if (PRIsValidItemId(sid)) {
-                dispatch_async(dispatch_get_main_queue(), ^{ PRSetItemId(sid, @"详情接口响应"); });
-                return;
-            }
-        }
+    // itemNumId 优先（主商品ID），其次 itemIdStr / itemId / item_id / auctionId
+    NSString *sid = PRFindIdByPatterns(body, @[@"\"itemNumId\"\\s*:\\s*\"?([0-9]{9,15})",
+                                               @"\"itemIdStr\"\\s*:\\s*\"([0-9]{9,15})",
+                                               @"\"itemId\"\\s*:\\s*\"?([0-9]{9,15})",
+                                               @"\"item_id\"\\s*:\\s*\"?([0-9]{9,15})",
+                                               @"\"auctionId\"\\s*:\\s*\"?([0-9]{9,15})"]);
+    if (sid) {
+        dispatch_async(dispatch_get_main_queue(), ^{ PRSetItemId(sid, @"详情接口响应"); });
     }
+    return;
 }
 
 // 网络响应里价格字段（仅作兜底，界面文字优先）
@@ -1019,7 +1081,7 @@ static BOOL PRIsRealShareLink(NSString *s) {
 static void PRParseItemIdFromURL(NSURL *url, NSString *source) {
     if (!url) return;
     NSString *s = url.absoluteString;
-    NSString *found = PRExtractItemId(s);
+    NSString *found = PRItemIdFromURLStrict(url);
     if (found) PRSetItemId(found, source);
     // 只保存真实分享短链（查券接口要吃真实链接/口令，不认拼装链接）
     BOOL isProduct = ([s rangeOfString:@"m.tb.cn"].location != NSNotFound) ||
@@ -1047,7 +1109,19 @@ static NSURLSessionDataTask *PR_dataTaskCB(id self, SEL _cmd, NSURLRequest *req,
     PRParseItemIdFromURL(req.URL, @"网络请求");
     if (req.HTTPBody) {
         NSString *bs = [[NSString alloc] initWithData:req.HTTPBody encoding:NSUTF8StringEncoding];
-        NSString *found = PRExtractItemId(bs);
+        // mtop 请求体常是 form-urlencoded，先解码再按字段名精确抽取
+        NSString *dec = [bs stringByRemovingPercentEncoding] ?: bs;
+        NSString *found = PRFindIdByPatterns(dec, @[@"\"itemNumId\"\\s*:\\s*\"?([0-9]{9,15})",
+                                                    @"\"itemId\"\\s*:\\s*\"?([0-9]{9,15})",
+                                                    @"\"item_id\"\\s*:\\s*\"?([0-9]{9,15})",
+                                                    @"\"auctionId\"\\s*:\\s*\"?([0-9]{9,15})"]);
+        if (!found) {
+            NSString *lu = req.URL.absoluteString.lowercaseString ?: @"";
+            if ([lu rangeOfString:@"detail.getdetail"].location != NSNotFound ||
+                [lu rangeOfString:@"pcdetail"].location != NSNotFound) {
+                found = PRExtractItemId(dec);
+            }
+        }
         if (found) PRSetItemId(found, @"POST body");
     }
     if (!orig_dataTaskCB) return nil;
