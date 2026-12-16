@@ -107,8 +107,6 @@ static NSDate *PRManualDate = nil;
 static double PRCapturedPrice = 0;
 static NSString *PRPriceSource = @"无";
 static BOOL PRPriceFromUI = NO;
-typedef void (^PRItemIdCB)(NSString *itemId);
-static void PRResolveItemIdFromText(NSString *text, PRItemIdCB cb);
 static void PRAutoFetchPrice(NSString *itemId);
 static void PRUpdateCouponBar(NSString *sku);
 static void PRSetItemId(NSString *sid, NSString *source) {
@@ -258,6 +256,35 @@ static void PRScanControllerPrice(UIViewController *vc, NSString *tag) {
         PRLog([NSString stringWithFormat:@"扫描[%@] 文本数=%lu 无价格候选，样例: %@", tag, (unsigned long)out.count, [samples componentsJoinedByString:@" | "]]);
     }
     PRScanWebViews(vc.view, 0, tag);
+}
+
+// 网络响应里抓 itemId（详情接口响应体兜底）
+static void PRScanResponseForItemId(NSData *data, NSURL *url) {
+    if (!data || data.length == 0 || data.length > 4000000) return;
+    NSString *u = (url.absoluteString ?: @"").lowercaseString;
+    NSString *host = (url.host ?: @"").lowercaseString;
+    if ([host rangeOfString:@"qlnode"].location != NSNotFound) return;
+    if ([host rangeOfString:@"workbuddy"].location != NSNotFound) return;
+    BOOL detailApi = ([u rangeOfString:@"detail"].location != NSNotFound) ||
+                     ([u rangeOfString:@"item"].location != NSNotFound);
+    if (!detailApi) return;
+    NSString *body = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (!body || body.length > 3000000) return;
+    NSArray *pats = @[@"\"itemId\"\\s*:\\s*\"?([0-9]{9,15})",
+                      @"\"item_id\"\\s*:\\s*\"?([0-9]{9,15})",
+                      @"\"auctionId\"\\s*:\\s*\"?([0-9]{9,15})",
+                      @"\"itemIdStr\"\\s*:\\s*\"([0-9]{9,15})"];
+    for (NSString *p in pats) {
+        NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:p options:0 error:nil];
+        NSTextCheckingResult *m = [re firstMatchInString:body options:0 range:NSMakeRange(0, body.length)];
+        if (m && m.numberOfRanges > 1) {
+            NSString *sid = [body substringWithRange:[m rangeAtIndex:1]];
+            if (PRIsValidItemId(sid)) {
+                dispatch_async(dispatch_get_main_queue(), ^{ PRSetItemId(sid, @"详情接口响应"); });
+                return;
+            }
+        }
+    }
 }
 
 // 网络响应里价格字段（仅作兜底，界面文字优先）
@@ -599,7 +626,6 @@ static NSString *PRDeepFindItemId(id obj, NSMutableSet *visited, int depth) {
 #pragma mark - 面板
 // 前向声明（这两个函数定义在文件后半段，面板代码先用到）
 static BOOL PRIsRealShareLink(NSString *s);
-static NSString *PRReadClipboardTaobao(void);
 @interface PRPanelView : UIView <UITableViewDataSource, UITableViewDelegate>
 - (instancetype)initWithItemId:(NSString *)sid price:(double)price host:(UIViewController *)host;
 @end
@@ -620,7 +646,7 @@ static NSString *PRReadClipboardTaobao(void);
         double cached = PRCachedPriceForSKU(sid);
         if (_price <= 0 && cached > 0) _price = cached;
         if (_price <= 0 && PRManualDate && [[NSDate date] timeIntervalSinceDate:PRManualDate] < 600) _price = PRManualPrice;
-        _items = @[@"一键查券(领券+券后价)", @"记录当前价到云端", @"查看历史最低价", @"算最优到手价", @"手动设置 商品ID / 价格", @"手动设置商品链接(查券用)", @"导出诊断日志"];
+        _items = @[@"一键查券(领券+券后价)", @"记录当前价到云端", @"查看历史最低价", @"算最优到手价", @"手动设置 商品ID / 价格", @"导出诊断日志"];
         [self setupUI];
         PRLog([NSString stringWithFormat:@"面板打开 itemId=%@ 来源=%@ price=%.2f", _sku ?: @"未识别", PRItemSource, _price]);
     }
@@ -694,23 +720,18 @@ static NSString *PRReadClipboardTaobao(void);
         case 2: [self actionHistory]; break;
         case 3: [self actionBestPrice]; break;
         case 4: [self actionManual]; break;
-        case 5: [self actionManualURL]; break;
-        case 6: [self actionDiagnostics]; break;
+        case 5: [self actionDiagnostics]; break;
     }
 }
 // 一键查券：自动问第三方免密钥接口，拿券 + 券后价 + 领券链接
 - (void)actionCoupon {
-    // 1) 优先真实分享文本（剪贴板/已捕获），其次用商品ID拼链接（实测对有券商品同样有效）
-    NSString *share = PRCapturedProductURL;
-    if (!PRIsRealShareLink(share)) {
-        NSString *clip = PRReadClipboardTaobao();
-        if (clip) { share = clip; PRCapturedProductURL = clip; PRLog(@"使用剪贴板分享文本"); }
-    }
+    // 全自动查券：直接用已捕获的商品ID；不走剪贴板/不要求复制分享链接
     NSString *sid = PRIsValidItemId(_sku) ? _sku : (PRIsValidItemId(PRCapturedItemId) ? PRCapturedItemId : nil);
-    if (!PRIsRealShareLink(share) && !PRIsValidItemId(sid)) {
-        [self alert:@"未识别商品" msg:@"还没识别到商品。\n请在商品页点右上角「分享」→「复制链接」，再回来点「一键查券」；或手动设置商品ID。"];
+    if (!PRIsValidItemId(sid)) {
+        [self alert:@"未识别商品" msg:@"还没抓到商品ID。请关掉面板、重新进一次商品详情页（等1~2秒）再点小猫。"];
         return;
     }
+    NSString *share = PRIsRealShareLink(PRCapturedProductURL) ? PRCapturedProductURL : nil;
     __weak typeof(self) weak = self;
     void (^run)(NSString *) = ^(NSString *itemId) {
         PRPanelView *me = weak;
@@ -777,25 +798,7 @@ static NSString *PRReadClipboardTaobao(void);
             if (top) [top presentViewController:ac animated:YES completion:nil];
         });
     };
-    if (PRIsRealShareLink(share)) {
-        if (sid) run(sid);
-        else {
-            PRLog(@"查券前先从分享文本解析商品ID");
-            PRResolveItemIdFromText(share, ^(NSString *itemId) { run(itemId); });
-        }
-    } else {
-        run(sid);
-    }
-}
-- (void)actionManualURL {
-    __weak typeof(self) weak = self;
-    [self prompt:@"商品链接 / 口令" placeholder:@"粘贴 m.tb.cn 短链或淘口令" def:PRCapturedProductURL ?: @"" handler:^(NSString *u) {
-        NSString *clean = [u stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (clean.length < 6) { [weak alert:@"链接太短" msg:@"请粘贴完整的商品链接或口令。"]; return; }
-        PRCapturedProductURL = clean;
-        PRLog([NSString stringWithFormat:@"手动设置商品链接 len=%lu", (unsigned long)clean.length]);
-        [weak alert:@"已保存" msg:@"商品链接已设置，现在点「一键查券」就能查了。"];
-    }];
+    run(sid);
 }
 - (void)actionRecord {
     if (!PRIsValidItemId(_sku) && PRIsValidItemId(PRCapturedItemId)) _sku = PRCapturedItemId;
@@ -979,23 +982,12 @@ static void PR_viewDidAppear(id self, SEL _cmd, BOOL animated) {
     btn.bounds = CGRectMake(0, 0, size, size);
     btn.center = c;
     PRLog([NSString stringWithFormat:@"商品页显示 itemId=%@", PRCapturedItemId ?: @"未识别"]);
-    // 没从页面/网络抓到ID：自动尝试用剪贴板里的淘宝分享文本解析商品ID
-    if (!PRIsValidItemId(PRCapturedItemId)) {
-        NSString *clip = PRReadClipboardTaobao();
-        if (clip) {
-            PRLog(@"页面未识别ID，尝试从剪贴板分享文本解析");
-            PRResolveItemIdFromText(clip, ^(NSString *itemId) {
-                if (PRIsValidItemId(itemId)) {
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                        PRAutoFetchPrice(itemId);
-                    });
-                }
-            });
-        }
-    } else if (PRCapturedPrice <= 0) {
+    // 全自动：只要拿到商品ID就自动查券/查价，有券直接显示横条（不需要复制任何链接）
+    if (PRIsValidItemId(PRCapturedItemId)) {
         NSString *known = PRCapturedItemId;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             PRAutoFetchPrice(known);
+            PRUpdateCouponBar(known);
         });
     }
     // 已缓存的券立即显示；并延迟再刷一次，等页面布局/安全区就绪
@@ -1023,48 +1015,6 @@ static BOOL PRIsRealShareLink(NSString *s) {
     if ([s rangeOfString:@"€"].location != NSNotFound) return YES;
     if ([s rangeOfString:@"₤"].location != NSNotFound) return YES;
     return NO;
-}
-// 读取剪贴板里的淘宝分享文本/口令（iOS16 首次会弹“允许粘贴”，点允许即可）
-static NSString *PRReadClipboardTaobao(void) {
-    @try {
-        NSString *s = [UIPasteboard generalPasteboard].string;
-        if (s && s.length >= 6 && s.length < 800 && PRIsRealShareLink(s)) return s;
-    } @catch (NSException *e) {}
-    return nil;
-}
-// 从分享文本/短链解析真实商品ID：GET 短链跟随跳转，落地页里一定有 item.taobao.com/item.htm?...id=xxx
-static void PRResolveItemIdFromText(NSString *text, PRItemIdCB cb) {
-    if (!text || text.length < 8) { if (cb) cb(nil); return; }
-    NSString *found = PRExtractItemId(text);
-    if (PRIsValidItemId(found)) {
-        PRSetItemId(found, @"分享文本");
-        if (cb) cb(found);
-        return;
-    }
-    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"https?://[A-Za-z0-9._~:/?#@!$&'()*+,;=%\\-]+" options:0 error:nil];
-    NSTextCheckingResult *m = [re firstMatchInString:text options:0 range:NSMakeRange(0, text.length)];
-    if (!m) { if (cb) cb(nil); return; }
-    NSString *urlStr = [text substringWithRange:m.range];
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlStr]];
-    req.timeoutInterval = 15;
-    [req setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 16_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148" forHTTPHeaderField:@"User-Agent"];
-    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req
-        completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-        NSString *finalURL = resp.URL.absoluteString ?: @"";
-        NSString *body = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
-        NSString *sid = nil;
-        NSString *hay = [NSString stringWithFormat:@"%@ %@", finalURL, body ?: @""];
-        NSRegularExpression *re2 = [NSRegularExpression regularExpressionWithPattern:@"item\\.(?:taobao|tmall)\\.com/[^\"'<>\\s]*?[?&](?:id|itemId)=(\\d{9,15})" options:NSRegularExpressionCaseInsensitive error:nil];
-        NSTextCheckingResult *m2 = [re2 firstMatchInString:hay options:0 range:NSMakeRange(0, hay.length)];
-        if (m2 && m2.numberOfRanges > 1) sid = [hay substringWithRange:[m2 rangeAtIndex:1]];
-        if (!PRIsValidItemId(sid)) sid = PRExtractItemId(finalURL);
-        PRLog([NSString stringWithFormat:@"解析商品ID 结果=%@ 短链=%@", sid ?: @"失败", urlStr.length > 70 ? [urlStr substringToIndex:70] : urlStr]);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (PRIsValidItemId(sid)) PRSetItemId(sid, @"分享短链");
-            if (cb) cb(PRIsValidItemId(sid) ? sid : nil);
-        });
-    }];
-    [task resume];
 }
 static void PRParseItemIdFromURL(NSURL *url, NSString *source) {
     if (!url) return;
@@ -1103,6 +1053,7 @@ static NSURLSessionDataTask *PR_dataTaskCB(id self, SEL _cmd, NSURLRequest *req,
     if (!orig_dataTaskCB) return nil;
     if (!cb) return orig_dataTaskCB(self, _cmd, req, cb);
     PRNetCB wrapped = ^(NSData *data, NSURLResponse *resp, NSError *err) {
+        @try { PRScanResponseForItemId(data, req.URL); } @catch (NSException *e) {}
         @try { PRScanResponseForPrice(data, req.URL); } @catch (NSException *e) {}
         cb(data, resp, err);
     };
