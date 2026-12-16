@@ -160,7 +160,7 @@ static void PRAskAI(NSString *prompt, PRResultCB cb) {
         // 解析 SSE: 每行 data: {...}，取 choices[0].delta.content
         NSString *raw = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
         NSMutableString *answer = [NSMutableString string];
-        for (NSString *line in [data componentsSeparatedByString:@"\n"]) {
+        for (NSString *line in [raw componentsSeparatedByString:@"\n"]) {
             if (![line hasPrefix:@"data:"]) continue;
             NSString *payload = [[line substringFromIndex:5] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
             if ([payload isEqualToString:@"[DONE]"]) break;
@@ -287,13 +287,12 @@ static NSString *PRFindSKU(id vc, UIView *view) {
     UILabel *_title, *_info;
     UITableView *_menu;
     NSArray<NSString *> *_items;
-    int _lastCouponCount;   // 上一次领券动作数，供 AI 分析
 }
 
 - (instancetype)initWithSKU:(NSString *)sku price:(double)price host:(UIViewController *)host {
     self = [super initWithFrame:CGRectZero];
     if (self) {
-        _sku = sku; _price = price; _hostVC = host; _lastCouponCount = -1;
+        _sku = sku; _price = price; _hostVC = host;
         _items = @[@"记录当前价到云端", @"查看历史价曲线", @"🤖 AI 组合领券分析", @"一键组合领券", @"算最优到手价", @"手动设置 SKU / 价格", @"导出诊断日志"];
         self.backgroundColor = [UIColor colorWithWhite:0.12 alpha:0.97];
         self.layer.cornerRadius = 16; self.clipsToBounds = YES;
@@ -512,7 +511,6 @@ static int PRReceiveCouponsInView(UIView *v, NSMutableSet *seen, int depth) {
 - (void)actionCoupons {
     __weak typeof(self) weak = self;
     [self runCouponActions:^(int count) {
-        weak->_lastCouponCount = count;
         [weak alert:@"一键组合领券" msg:[NSString stringWithFormat:@"已触发 %d 个领券动作，请看京东页面结果。\n\n想让 AI 帮你算组合和最优购买时机，点「🤖 AI 组合领券分析」。", count]];
     }];
 }
@@ -522,7 +520,6 @@ static int PRReceiveCouponsInView(UIView *v, NSMutableSet *seen, int depth) {
     __weak typeof(self) weak = self;
     [self alert:@"AI 分析中" msg:@"正在领券并请求大模型分析，稍候…"];
     [self runCouponActions:^(int count) {
-        weak->_lastCouponCount = count;
         // 取历史最低价作为上下文
         NSString *sku = weak.sku ?: @"未知";
         double current = weak.price;
