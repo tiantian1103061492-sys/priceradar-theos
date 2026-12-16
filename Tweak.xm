@@ -19,6 +19,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <float.h>
+#import <string.h>
 
 #pragma mark - 配置
 
@@ -337,7 +338,6 @@ static int PRReceiveCouponsInView(UIView *v, NSMutableSet *seen, int depth) {
 
 - (void)actionCoupons {
     id vc = self.hostVC;
-    int fired = 0;
     @try {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
@@ -361,7 +361,6 @@ static int PRReceiveCouponsInView(UIView *v, NSMutableSet *seen, int depth) {
         // 3) 同时触发商品页自带的自动领券逻辑
         if ([vc respondsToSelector:@selector(handleAutoGetCouponBusiness)]) {
             [vc performSelector:@selector(handleAutoGetCouponBusiness)];
-            fired++;
         }
 #pragma clang diagnostic pop
     } @catch (NSException *e) { PRLog(@"领券调用异常"); }
@@ -539,7 +538,8 @@ __attribute__((constructor)) static void PRInit(void) {
     Class sessCls = [NSURLSession class];
     Method net = class_getInstanceMethod(sessCls, @selector(dataTaskWithRequest:completionHandler:));
     if (net) {
-        orig_dataTaskCB = (void *)method_setImplementation(net, (IMP)PR_dataTaskCB);
+        IMP prev = method_setImplementation(net, (IMP)PR_dataTaskCB);
+        memcpy(&orig_dataTaskCB, &prev, sizeof(orig_dataTaskCB));
         PRLog(@"hook NSURLSession 捕获SKU 成功");
     } else {
         PRLog(@"未找到 dataTaskWithRequest:completionHandler:");
