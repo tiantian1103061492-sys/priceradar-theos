@@ -6,9 +6,7 @@
 	<dict>
 		<key>Bundles</key>
 		<array>
-			<string>com.360buy.jdmobile</string>
-			<string>com.jd.jdmobile</string>
-			<string>com.360buy.jd4iphone</string>
+			<string>com.taobao.taobao4iphone</string>
 		</array>
 	</dict>
 </dict>
