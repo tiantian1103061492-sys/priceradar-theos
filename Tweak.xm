@@ -17,7 +17,7 @@
 #pragma mark - 配置
 static NSString *const PRCloudEndpoint = @"https://price-radar-jd.app.workbuddy.host";
 static NSString *const PRCloudKey = @"wbpk_UB4Epa73fn65JbLDcgIzFN_qLR4j6ox0KWh26BS8YkTWaLYVSc26KAj";
-static NSString *const PRVersion = @"TB-v9";
+static NSString *const PRVersion = @"TB-v10";
 static NSString *const PRPlatform = @"taobao";
 // 免密钥公开查券接口（羊毛线报 qlnode），实测可按真实商品链接返回券/券后价/领券链接
 static NSString *const PRCouponEndpoint = @"https://api.qlnode.com/mcp/promotion";
@@ -107,6 +107,10 @@ static NSDate *PRManualDate = nil;
 static double PRCapturedPrice = 0;
 static NSString *PRPriceSource = @"无";
 static BOOL PRPriceFromUI = NO;
+typedef void (^PRItemIdCB)(NSString *itemId);
+static void PRResolveItemIdFromText(NSString *text, PRItemIdCB cb);
+static void PRAutoFetchPrice(NSString *itemId);
+static void PRUpdateCouponBar(NSString *sku);
 static void PRSetItemId(NSString *sid, NSString *source) {
     if (!PRIsValidItemId(sid)) return;
     // 防串ID：已有更长(更可信)的ID时，不用更短的覆盖
@@ -117,6 +121,11 @@ static void PRSetItemId(NSString *sid, NSString *source) {
         // 换商品后旧价格作废，由新商品的自动查价填充
         PRCapturedPrice = 0; PRPriceSource = @"无"; PRPriceFromUI = NO;
         PRLog([NSString stringWithFormat:@"捕获商品ID=%@ 来源=%@", sid, PRItemSource]);
+        // 拿到ID就自动查券/查价，并刷新页面上的优惠券横条
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            PRAutoFetchPrice(sid);
+            PRUpdateCouponBar(sid);
+        });
     }
 }
 
@@ -175,6 +184,7 @@ static void PRCollectPriceTexts(UIView *v, NSMutableArray *out, int depth) {
     if (v.hidden || v.alpha < 0.05) return;
     // 跳过插件自己的面板，别把自己显示的“当前价”当页面价
     if ([v isKindOfClass:NSClassFromString(@"PRPanelView")]) return;
+    if ([NSStringFromClass([v class]) isEqualToString:@"PRCouponBar"]) return;
     if ([v isKindOfClass:[UILabel class]]) {
         UILabel *l = (UILabel *)v;
         if (l.text.length && l.text.length < 50) {
@@ -420,6 +430,100 @@ static double PRCachedPriceForSKU(NSString *sku) {
     return (p>0 && p<1000000) ? p : 0;
 }
 
+#pragma mark - 商品页优惠券横条（自动显示，一点领券）
+static NSMutableDictionary *PRCouponCache = nil;
+static __weak UIViewController *PRCurrentDetailVC = nil;
+
+@interface PRCouponBar : UIView
+@property (nonatomic, copy) NSString *sku;
+@property (nonatomic, strong) NSDictionary *info;
+@property (nonatomic, strong) UILabel *lab;
+- (instancetype)initWithInfo:(NSDictionary *)info sku:(NSString *)sku;
+@end
+@implementation PRCouponBar
+- (instancetype)initWithInfo:(NSDictionary *)info sku:(NSString *)sku {
+    self = [super initWithFrame:CGRectZero];
+    if (self) {
+        _info = info; _sku = sku;
+        self.backgroundColor = [UIColor colorWithRed:1.0 green:0.28 blue:0.0 alpha:0.97];
+        self.layer.cornerRadius = 12;
+        self.layer.shadowColor = [UIColor blackColor].CGColor;
+        self.layer.shadowOpacity = 0.28; self.layer.shadowRadius = 6; self.layer.shadowOffset = CGSizeMake(0, 2);
+        _lab = [[UILabel alloc] initWithFrame:CGRectZero];
+        _lab.textColor = [UIColor whiteColor];
+        _lab.font = [UIFont boldSystemFontOfSize:15];
+        _lab.textAlignment = NSTextAlignmentCenter;
+        _lab.adjustsFontSizeToFitWidth = YES;
+        _lab.minimumScaleFactor = 0.65;
+        _lab.numberOfLines = 1;
+        [self addSubview:_lab];
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onTap)];
+        [self addGestureRecognizer:tap];
+        [self refresh];
+    }
+    return self;
+}
+- (void)refresh {
+    BOOL has = [[_info objectForKey:@"has_coupon"] boolValue];
+    if (!has) { self.hidden = YES; return; }
+    self.hidden = NO;
+    NSString *amount = [NSString stringWithFormat:@"%@", [_info objectForKey:@"coupon_amount"] ?: @"0"];
+    NSString *finalP = [NSString stringWithFormat:@"%@", [_info objectForKey:@"final_price"] ?: @"--"];
+    _lab.text = [NSString stringWithFormat:@"🎟 隐藏券 %@元 ｜ 券后¥%@ ｜ 点我领券 ›", amount, finalP];
+    PRLog([NSString stringWithFormat:@"展示优惠券横条 sku=%@ %@", _sku ?: @"", _lab.text]);
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    _lab.frame = CGRectInset(self.bounds, 12, 0);
+}
+- (void)onTap {
+    static NSDate *lastTap = nil;
+    if (lastTap && [[NSDate date] timeIntervalSinceDate:lastTap] < 1.5) return;
+    lastTap = [NSDate date];
+    id ct = [_info objectForKey:@"copy_text"];
+    NSString *copyText = [ct isKindOfClass:[NSString class]] ? (NSString *)ct : @"";
+    if (!copyText.length) {
+        id pu = [_info objectForKey:@"promotion_url"];
+        if ([pu isKindOfClass:[NSString class]]) copyText = (NSString *)pu;
+    }
+    if (!copyText.length) return;
+    [UIPasteboard generalPasteboard].string = copyText;
+    PRLog(@"点击优惠券横条：已复制淘口令，回淘宝首页领券");
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NSURL *tb = [NSURL URLWithString:@"taobao://"];
+        if ([[UIApplication sharedApplication] respondsToSelector:@selector(openURL:options:completionHandler:)]) {
+            [[UIApplication sharedApplication] openURL:tb options:@{} completionHandler:nil];
+        } else {
+            [[UIApplication sharedApplication] openURL:tb];
+        }
+    });
+}
+@end
+
+static void PRUpdateCouponBar(NSString *sku) {
+    if (!PRIsValidItemId(sku)) return;
+    UIViewController *vc = PRCurrentDetailVC;
+    if (!vc || ![vc isViewLoaded] || !vc.view) return;
+    if (![PRCapturedItemId isEqualToString:sku]) return; // 当前页已切到别的商品
+    PRCouponBar *bar = nil;
+    for (UIView *v in vc.view.subviews) if ([v isKindOfClass:[PRCouponBar class]]) { bar = (PRCouponBar *)v; break; }
+    NSDictionary *info = [PRCouponCache objectForKey:sku];
+    BOOL has = [[info objectForKey:@"has_coupon"] boolValue];
+    if (!has) { if (bar) [bar removeFromSuperview]; return; }
+    if (bar && ![bar.sku isEqualToString:sku]) { [bar removeFromSuperview]; bar = nil; }
+    if (!bar) {
+        bar = [[PRCouponBar alloc] initWithInfo:info sku:sku];
+        [vc.view addSubview:bar];
+    } else {
+        bar.info = info; [bar refresh];
+    }
+    CGFloat w = vc.view.bounds.size.width - 20;
+    CGFloat h = 46;
+    CGFloat safeBottom = 0;
+    if (@available(iOS 11.0, *)) safeBottom = vc.view.safeAreaInsets.bottom;
+    bar.frame = CGRectMake(10, vc.view.bounds.size.height - 100 - safeBottom - h - 4, w, h);
+}
+
 #pragma mark - 自动查价（按商品ID查券后价/参考价，无弹窗，自动记到自己的云端）
 static NSString *PRLastAutoSku = nil;
 static NSDate *PRLastAutoTime = nil;
@@ -431,6 +535,11 @@ static void PRAutoFetchPrice(NSString *itemId) {
     PRQueryCoupon(q, ^(NSDictionary *info, NSString *message) {
         double fp = [[info objectForKey:@"final_price"] doubleValue];
         PRLog([NSString stringWithFormat:@"自动查价 sku=%@ 有券=%@ 券后价=%.2f msg=%@", itemId, [info objectForKey:@"has_coupon"], fp, message ?: @""]);
+        if (info) {
+            if (!PRCouponCache) PRCouponCache = [NSMutableDictionary dictionary];
+            [PRCouponCache setObject:info forKey:itemId];
+            PRUpdateCouponBar(itemId);
+        }
         if (fp > 0) {
             PRSetPrice(fp, @"券后价(自动)");
             if ([PRCapturedItemId isEqualToString:itemId]) {
@@ -491,9 +600,6 @@ static NSString *PRDeepFindItemId(id obj, NSMutableSet *visited, int depth) {
 // 前向声明（这两个函数定义在文件后半段，面板代码先用到）
 static BOOL PRIsRealShareLink(NSString *s);
 static NSString *PRReadClipboardTaobao(void);
-typedef void (^PRItemIdCB)(NSString *itemId);
-static void PRResolveItemIdFromText(NSString *text, PRItemIdCB cb);
-static void PRAutoFetchPrice(NSString *itemId);
 @interface PRPanelView : UIView <UITableViewDataSource, UITableViewDelegate>
 - (instancetype)initWithItemId:(NSString *)sid price:(double)price host:(UIViewController *)host;
 @end
@@ -623,6 +729,12 @@ static void PRAutoFetchPrice(NSString *itemId);
             PRPanelView *strong = weak;
             if (!strong) return;
             if (!info) { [strong alert:@"查券失败" msg:message ?: @"接口返回异常"]; return; }
+            NSString *cacheSku = PRIsValidItemId(strong->_sku) ? strong->_sku : PRCapturedItemId;
+            if (PRIsValidItemId(cacheSku)) {
+                if (!PRCouponCache) PRCouponCache = [NSMutableDictionary dictionary];
+                [PRCouponCache setObject:info forKey:cacheSku];
+                PRUpdateCouponBar(cacheSku);
+            }
             BOOL has = [[info objectForKey:@"has_coupon"] boolValue];
             NSString *finalP = [info objectForKey:@"final_price"] ?: @"";
             NSString *title = [info objectForKey:@"title"] ?: @"";
@@ -836,6 +948,7 @@ static void (*orig_viewDidAppear)(id, SEL, BOOL) = NULL;
 static void PR_viewDidAppear(id self, SEL _cmd, BOOL animated) {
     if (orig_viewDidAppear) orig_viewDidAppear(self, _cmd, animated);
     UIViewController *vc = (UIViewController *)self;
+    PRCurrentDetailVC = vc;
     // ivar 深度兜底抓商品ID
     if (!PRIsValidItemId(PRCapturedItemId)) {
         NSString *found = PRDeepFindItemId(vc, [NSMutableSet set], 0);
@@ -883,6 +996,12 @@ static void PR_viewDidAppear(id self, SEL _cmd, BOOL animated) {
         NSString *known = PRCapturedItemId;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             PRAutoFetchPrice(known);
+        });
+    }
+    // 已缓存的券立即显示；并延迟再刷一次，等页面布局/安全区就绪
+    for (NSNumber *d in @[@0.3, @1.2, @2.5]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            PRUpdateCouponBar(PRCapturedItemId);
         });
     }
     // 多点延迟扫描页面文字抓当前价（页面有动画/异步渲染，扫早了可能没价）
