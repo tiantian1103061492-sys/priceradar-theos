@@ -29,7 +29,7 @@ static NSString *PRLocalPricesPath(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-        path = docs.count ? [docs objectAtIndex:0] stringByAppendingPathComponent:@"priceradar_prices.plist"
+        path = docs.count ? [[docs objectAtIndex:0] stringByAppendingPathComponent:@"priceradar_prices.plist"]
                           : @"/var/mobile/Media/PriceRadar_prices.plist";
     });
     return path;
